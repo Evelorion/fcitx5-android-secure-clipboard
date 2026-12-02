@@ -81,7 +81,7 @@ public:
         return uv_run(get_event_base(), UV_RUN_ONCE);
     }
 
-    void startup(const std::function<void(fcitx::AddonInstance *)> &setupCallback) {
+    bool startup(const std::function<void(fcitx::AddonInstance *)> &setupCallback) {
         p_instance = std::make_unique<fcitx::Instance>(0, nullptr);
         p_instance->addonManager().registerLoader(std::make_unique<fcitx::AndroidSharedLibraryLoader>());
         p_dispatcher = std::make_unique<fcitx::EventDispatcher>();
@@ -89,10 +89,23 @@ public:
         p_instance->initialize();
         auto &addonMgr = p_instance->addonManager();
         p_frontend = addonMgr.addon("androidfrontend");
+        if (!p_frontend) {
+            const char *xdgDataDirs = std::getenv("XDG_DATA_DIRS");
+            const char *addonDirs = std::getenv("FCITX_ADDON_DIRS");
+            FCITX_ERROR() << "Failed to load androidfrontend addon! XDG_DATA_DIRS="
+                          << (xdgDataDirs ? xdgDataDirs : "(null)")
+                          << " FCITX_ADDON_DIRS="
+                          << (addonDirs ? addonDirs : "(null)");
+            p_dispatcher->detach();
+            p_instance->exit();
+            resetGlobalPointers();
+            return false;
+        }
         p_quickphrase = addonMgr.addon("quickphrase");
         p_unicode = addonMgr.addon("unicode");
         p_clipboard = addonMgr.addon("clipboard", true);
         setupCallback(p_frontend);
+        return true;
     }
 
     void reloadConfig() {
@@ -506,7 +519,7 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_setupLogStream(JNIEnv *env, jclass claz
 }
 
 extern "C"
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
         JNIEnv *env, jclass clazz,
         jstring locale,
@@ -517,7 +530,7 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
         jobjectArray extDomains) {
     if (Fcitx::Instance().isRunning()) {
         FCITX_ERROR() << "Fcitx is already running!";
-        return;
+        return JNI_TRUE;
     }
     FCITX_INFO() << "Starting...";
 
@@ -717,7 +730,7 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
     umask(007);
     fcitx::StandardPaths::global().syncUmask();
 
-    Fcitx::Instance().startup([&](auto *androidfrontend) {
+    const bool ok = Fcitx::Instance().startup([&](auto *androidfrontend) {
         FCITX_INFO() << "Setting up callback";
         readyCallback();
         androidfrontend->template call<fcitx::IAndroidFrontend::setCandidateListCallback>(candidateListCallback);
@@ -732,7 +745,12 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
         androidfrontend->template call<fcitx::IAndroidFrontend::setSwitchInputMethodCallback>(switchInputMethodCallback);
         androidfrontend->template call<fcitx::IAndroidFrontend::setToastCallback>(toastCallback);
     });
+    if (!ok) {
+        FCITX_ERROR() << "Startup aborted because androidfrontend addon could not be loaded";
+        return JNI_FALSE;
+    }
     FCITX_INFO() << "Finishing startup";
+    return JNI_TRUE;
 }
 
 extern "C"

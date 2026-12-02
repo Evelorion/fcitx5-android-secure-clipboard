@@ -43,6 +43,7 @@ import org.fcitx.fcitx5.android.data.secureclipboard.export.SecureClipboardExpor
 import org.fcitx.fcitx5.android.data.secureclipboard.export.SecureClipboardExportException
 import org.fcitx.fcitx5.android.databinding.ActivitySecureHistoryBinding
 import org.fcitx.fcitx5.android.databinding.ItemSecureHistoryBinding
+import org.fcitx.fcitx5.android.ui.securecapture.SecureUnlockGate
 import org.fcitx.fcitx5.android.utils.item
 import org.fcitx.fcitx5.android.utils.toast
 import splitties.resources.styledColor
@@ -253,6 +254,19 @@ class SecureHistoryActivity : AppCompatActivity() {
     private fun revealRecord(id: Int) {
         if (busy) return
         lifecycleScope.launch {
+            when (SecureUnlockGate.requireAuthIfEnabled(this@SecureHistoryActivity)) {
+                SecureUnlockGate.AuthCheckResult.Allowed -> Unit
+                SecureUnlockGate.AuthCheckResult.Unavailable -> {
+                    toast(R.string.secure_paste_auth_unavailable)
+                    return@launch
+                }
+
+                SecureUnlockGate.AuthCheckResult.Failed -> {
+                    toast(R.string.auth_failed)
+                    return@launch
+                }
+            }
+            if (isFinishing || isDestroyed) return@launch
             val record = try {
                 withContext(Dispatchers.IO) { repository.read(id) }
             } catch (e: Exception) {

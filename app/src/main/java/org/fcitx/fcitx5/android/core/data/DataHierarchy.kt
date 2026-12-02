@@ -5,6 +5,7 @@
 package org.fcitx.fcitx5.android.core.data
 
 import android.util.Base64
+import java.io.File
 import java.security.MessageDigest
 
 /**
@@ -56,6 +57,33 @@ class DataHierarchy {
     }
 
     /**
+     * Find expected files and symlinks that are missing (or truncated to 0 bytes when non-empty)
+     * under [baseDir].
+     */
+    fun findMissingEntries(
+        baseDir: File,
+        isSymlink: (File) -> Boolean
+    ): Pair<Set<String>, Set<String>> {
+        val missingFiles = mutableSetOf<String>()
+        for ((path, v) in files) {
+            val (sha256, _) = v
+            if (sha256.isBlank()) continue
+            val target = baseDir.resolve(path)
+            if (!target.isFile || (sha256 != EMPTY_FILE_SHA256 && target.length() == 0L)) {
+                missingFiles.add(path)
+            }
+        }
+        val missingSymlinks = mutableSetOf<String>()
+        for (path in symlinks.keys) {
+            val target = baseDir.resolve(path)
+            if (!isSymlink(target) && !target.exists()) {
+                missingSymlinks.add(path)
+            }
+        }
+        return missingFiles to missingSymlinks
+    }
+
+    /**
      * Create a [DataDescriptor] from the file list, discarding other information
      */
     fun downToDataDescriptor() =
@@ -65,6 +93,9 @@ class DataHierarchy {
             symlinks.mapValues { it.value.first })
 
     companion object {
+        private const val EMPTY_FILE_SHA256 =
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
         private val digest by lazy { MessageDigest.getInstance("SHA-256") }
 
         /**

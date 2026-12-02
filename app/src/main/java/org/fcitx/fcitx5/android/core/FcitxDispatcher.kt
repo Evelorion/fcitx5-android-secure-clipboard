@@ -66,19 +66,23 @@ class FcitxDispatcher(private val controller: FcitxController) : CoroutineDispat
         internalScope.launch {
             runningLock.withLock {
                 if (isRunning.compareAndSet(false, true)) {
-                    Timber.d("nativeStartup()")
-                    controller.nativeStartup()
-                    while (isActive && isRunning.get()) {
-                        // blocking...
-                        controller.nativeLoopOnce()
-                        // do scheduled jobs
-                        while (true) {
-                            val block = queue.poll() ?: break
-                            block.run()
+                    try {
+                        Timber.d("nativeStartup()")
+                        controller.nativeStartup()
+                        while (isActive && isRunning.get()) {
+                            // blocking...
+                            controller.nativeLoopOnce()
+                            // do scheduled jobs
+                            while (true) {
+                                val block = queue.poll() ?: break
+                                block.run()
+                            }
                         }
+                        Timber.i("nativeExit()")
+                        controller.nativeExit()
+                    } finally {
+                        isRunning.set(false)
                     }
-                    Timber.i("nativeExit()")
-                    controller.nativeExit()
                 }
             }
         }

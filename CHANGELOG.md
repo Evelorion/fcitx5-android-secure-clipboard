@@ -1,5 +1,19 @@
 # 更新日志
 
+## 1.5（2026-12-02）
+
+### 修复
+
+- **修复 Android 16/17 及 OTA/重启后启动原生闪退（`AddonInstance::findCall` 空指针）**：
+  - `DataManager.sync()` 在校验 `descriptor.json` 哈希一致时，补充检查实际落盘文件是否缺失、软链接是否失效或非空文件被截断为 0 字节；一旦发现异常自动重新解压修复，不再静默跳过。
+  - `descriptor.json` 改用临时文件原子写入，并保护旧数据清理逻辑（`oldDataDir != dataDir`）以及插件资源读取容错。
+  - `native-lib.cpp`（`Fcitx::startup` / `startupFcitx`）对 `androidfrontend` 判空并安全退出，不再直接空指针 `SIGSEGV`；`Fcitx.nativeStartup()` 在启动失败时自动执行 `DataManager.deleteAndSync()` 重建资源并重试一次，`FcitxDispatcher` 在异常退出时正确重置运行状态。
+  - 修复 Windows 构建环境下 `DataDescriptorPlugin` 生成目录键未归一化反斜杠的问题，消除 `assets/descriptor.json` 中的 `\` 目录项。
+- **修复安全剪贴板 3 项保护漏洞**：
+  - `ClipboardEditActivity` 在安全模式下启用 `FLAG_SECURE`（防截屏/录屏/最近任务缩略图泄露），并在解密读取前强制通过设备锁屏认证（`secureClipboardRequireAuth`），认证期间阻止 `onStop()` 提前销毁或未认证误写库。
+  - 剪贴板面板长按“查看明文”（`ClipboardWindow.revealSecureEntry`）与隐私历史页“查看明文”（`SecureHistoryActivity.revealRecord`）在启用 `secureClipboardRequireAuth` 时统一校验 `SecureUnlockGate`。
+  - 无障碍悬浮按钮（`SecureSelectionAccessibilityService`）新增订阅 `typeWindowStateChanged`，切换应用窗口时立即销毁悬浮按钮并清空内存中的 `pendingText`。
+
 ## 1.4（2026-10-31）
 
 ### 修复

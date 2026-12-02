@@ -12,6 +12,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import timber.log.Timber
 import kotlin.coroutines.resume
 
@@ -106,6 +108,28 @@ object SecureUnlockGate {
             Timber.w("Secure unlock activity could not be started: ${e.javaClass.simpleName}")
             deliver(false)
         }
+    }
+
+    enum class AuthCheckResult {
+        Allowed,
+        Failed,
+        Unavailable,
+    }
+
+    /**
+     * Require device credential confirmation when [requireAuth] is true (defaults to the
+     * `secureClipboardRequireAuth` preference). Fails closed when credentials are unavailable,
+     * cancelled, or timed out.
+     */
+    suspend fun requireAuthIfEnabled(
+        context: Context,
+        requireAuth: Boolean = AppPrefs.getInstance().security.secureClipboardRequireAuth.getValue(),
+        timeoutMs: Long = REQUEST_TIMEOUT_MS,
+    ): AuthCheckResult {
+        if (!requireAuth) return AuthCheckResult.Allowed
+        if (!isAvailable(context)) return AuthCheckResult.Unavailable
+        val unlocked = withTimeoutOrNull(timeoutMs) { requestUnlock(context) } ?: false
+        return if (unlocked) AuthCheckResult.Allowed else AuthCheckResult.Failed
     }
 
     /**
