@@ -34,6 +34,7 @@ class SecureSelectionAccessibilityService : AccessibilityService() {
     private var windowManager: WindowManager? = null
     private var overlay: TextView? = null
     private var pendingText: String? = null
+    private var currentSourcePackage: CharSequence? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -41,6 +42,13 @@ class SecureSelectionAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName
+            if (pkg != null && pkg != currentSourcePackage) {
+                hideOverlay()
+            }
+            return
+        }
         if (event.eventType != AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) return
         val node = event.source ?: run {
             hideOverlay()
@@ -71,6 +79,7 @@ class SecureSelectionAccessibilityService : AccessibilityService() {
             hideOverlay()
             return
         }
+        currentSourcePackage = event.packageName
         pendingText = selected
         showOverlay()
     }
@@ -125,9 +134,14 @@ class SecureSelectionAccessibilityService : AccessibilityService() {
     }
 
     private fun hideOverlay() {
-        val view = overlay ?: return
+        val view = overlay ?: run {
+            pendingText = null
+            currentSourcePackage = null
+            return
+        }
         overlay = null
         pendingText = null
+        currentSourcePackage = null
         runCatching { windowManager?.removeView(view) }
     }
 

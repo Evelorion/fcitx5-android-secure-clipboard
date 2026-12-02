@@ -29,7 +29,6 @@ import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.snackbar.SnackbarContentLayout
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.clipboard.ClipboardManager
 import org.fcitx.fcitx5.android.data.clipboard.db.ClipboardEntry
@@ -103,18 +102,10 @@ class ClipboardWindow : InputWindow.ExtendedInputWindow<ClipboardWindow>() {
                 AppPrefs.getInstance().security.secureClipboardRequireAuth.getValue()
             },
             authenticate = {
-                if (!SecureUnlockGate.isAvailable(context)) {
-                    SecurePasteAuthResult.Unavailable
-                } else {
-                    // Never wait forever for a credential result that the system may drop.
-                    val unlocked = withTimeoutOrNull(DEVICE_AUTH_TIMEOUT_MS) {
-                        SecureUnlockGate.requestUnlock(context)
-                    } ?: false
-                    if (unlocked) {
-                        SecurePasteAuthResult.Success
-                    } else {
-                        SecurePasteAuthResult.Failed
-                    }
+                when (SecureUnlockGate.requireAuthIfEnabled(context, requireAuth = true, timeoutMs = DEVICE_AUTH_TIMEOUT_MS)) {
+                    SecureUnlockGate.AuthCheckResult.Allowed -> SecurePasteAuthResult.Success
+                    SecureUnlockGate.AuthCheckResult.Unavailable -> SecurePasteAuthResult.Unavailable
+                    SecureUnlockGate.AuthCheckResult.Failed -> SecurePasteAuthResult.Failed
                 }
             },
         )
@@ -262,6 +253,18 @@ class ClipboardWindow : InputWindow.ExtendedInputWindow<ClipboardWindow>() {
      */
     private fun revealSecureEntry(id: Int) {
         service.lifecycleScope.launch {
+            when (SecureUnlockGate.requireAuthIfEnabled(context, timeoutMs = DEVICE_AUTH_TIMEOUT_MS)) {
+                SecureUnlockGate.AuthCheckResult.Allowed -> Unit
+                SecureUnlockGate.AuthCheckResult.Unavailable -> {
+                    showMessage(R.string.secure_paste_auth_unavailable)
+                    return@launch
+                }
+
+                SecureUnlockGate.AuthCheckResult.Failed -> {
+                    showMessage(R.string.auth_failed)
+                    return@launch
+                }
+            }
             val text = try {
                 ClipboardManager.readText(id)
             } catch (e: Exception) {

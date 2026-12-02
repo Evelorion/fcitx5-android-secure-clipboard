@@ -105,7 +105,10 @@ object DataManager {
 
         // Parse plugin.xml
         for (packageName in pluginPackages) {
-            val res = pm.getResourcesForApplication(packageName)
+            val res = runCatching { pm.getResourcesForApplication(packageName) }.getOrElse {
+                Timber.w(it, "Failed to get resources for plugin $packageName")
+                continue
+            }
 
             @SuppressLint("DiscouragedApi")
             val resId = res.getIdentifier("plugin", "xml", packageName)
@@ -233,9 +236,25 @@ object DataManager {
 
         Timber.d("Hierarchy created")
 
+        val (missingFiles, missingSymlinks) = newHierarchy.findMissingEntries(dataDir) {
+            FileUtil.isSymlink(it)
+        }
+        val effectiveOldDescriptor = if (missingFiles.isNotEmpty() || missingSymlinks.isNotEmpty()) {
+            Timber.w(
+                "Detected ${missingFiles.size} missing/corrupted files and ${missingSymlinks.size} missing symlinks in $dataDir; repairing..."
+            )
+            oldDescriptor.copy(
+                sha256 = "",
+                files = oldDescriptor.files - missingFiles,
+                symlinks = oldDescriptor.symlinks - missingSymlinks
+            )
+        } else {
+            oldDescriptor
+        }
+
         // Compute the difference of the created one and the old one
         // Run actions to migrate to the new hierarchy
-        DataHierarchy.diff(oldDescriptor, newHierarchy).sortedByDescending { it.ordinal }.forEach {
+        DataHierarchy.diff(effectiveOldDescriptor, newHierarchy).sortedByDescending { it.ordinal }.forEach {
             Timber.d("Action: $it")
             when (it) {
                 is FileAction.CreateFile -> {
@@ -263,19 +282,29 @@ object DataManager {
             }
         }
         // save the new hierarchy as the data descriptor to be used in the next run
-        destDescriptorFile.bufferedWriter().use {
-            it.write(serializeDataDescriptor(newHierarchy.downToDataDescriptor()))
+        val serializedDescriptor = serializeDataDescriptor(newHierarchy.downToDataDescriptor())
+        val tmpDescriptorFile = File(dataDir, "${BuildConfig.DATA_DESCRIPTOR_NAME}.tmp")
+        tmpDescriptorFile.bufferedWriter().use {
+            it.write(serializedDescriptor)
+        }
+        if (!tmpDescriptorFile.renameTo(destDescriptorFile)) {
+            destDescriptorFile.bufferedWriter().use {
+                it.write(serializedDescriptor)
+            }
+            tmpDescriptorFile.delete()
         }
         callbacks.forEach { it() }
         callbacks.clear()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             // remove old assets from credential encrypted storage
             val oldDataDir = appContext.dataDir
-            val oldDataDescriptor = oldDataDir.resolve(BuildConfig.DATA_DESCRIPTOR_NAME)
-            if (oldDataDescriptor.exists()) {
-                oldDataDescriptor.delete()
-                oldDataDir.resolve("README.md").delete()
-                oldDataDir.resolve("usr").deleteRecursively()
+            if (oldDataDir != dataDir) {
+                val oldDataDescriptor = oldDataDir.resolve(BuildConfig.DATA_DESCRIPTOR_NAME)
+                if (oldDataDescriptor.exists()) {
+                    oldDataDescriptor.delete()
+                    oldDataDir.resolve("README.md").delete()
+                    oldDataDir.resolve("usr").deleteRecursively()
+                }
             }
         }
         synced = true

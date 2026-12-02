@@ -9,18 +9,22 @@ import android.content.ClipData
 import android.content.Intent
 import android.os.Bundle
 import android.view.Gravity
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.clipboard.ClipboardManager
 import org.fcitx.fcitx5.android.data.clipboard.db.ClipboardEntry
 import org.fcitx.fcitx5.android.databinding.ActivityClipboardEditBinding
+import org.fcitx.fcitx5.android.ui.securecapture.SecureUnlockGate
 import org.fcitx.fcitx5.android.utils.clipboardManager
 import org.fcitx.fcitx5.android.utils.inputMethodManager
 import org.fcitx.fcitx5.android.utils.str
+import org.fcitx.fcitx5.android.utils.toast
 
 class ClipboardEditActivity : Activity() {
 
@@ -30,8 +34,14 @@ class ClipboardEditActivity : Activity() {
 
     private var entryId: Int = -1
 
+    private var authenticating: Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (ClipboardManager.isSecureMode) {
+            // Decrypted text must not leak into screenshots, screen recordings, or recents.
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         window.attributes.gravity = Gravity.TOP
         val binding = ActivityClipboardEditBinding.inflate(layoutInflater).apply {
             editText = clipboardEditText
@@ -46,11 +56,11 @@ class ClipboardEditActivity : Activity() {
             }
         }
         setContentView(binding.root)
-        inputMethodManager.showSoftInput(editText, InputMethodManager.SHOW_IMPLICIT)
         processIntent(intent)
     }
 
     private fun finishEditing(copy: Boolean = false) {
+        if (authenticating || entryId < 0) return
         val str = editText.str
         scope.launch {
             ClipboardManager.updateText(entryId, str)
@@ -66,6 +76,8 @@ class ClipboardEditActivity : Activity() {
     private fun setEntry(entry: ClipboardEntry) {
         entryId = entry.id
         editText.setText(entry.text)
+        editText.requestFocus()
+        inputMethodManager.showSoftInput(editText, InputMethodManager.SHOW_IMPLICIT)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -74,6 +86,7 @@ class ClipboardEditActivity : Activity() {
     }
 
     private fun processIntent(intent: Intent) {
+        if (authenticating) return
         scope.launch {
             val id = intent.run {
                 if (getBooleanExtra(LAST_ENTRY, false)) {
@@ -83,6 +96,31 @@ class ClipboardEditActivity : Activity() {
                 }
             }
             if (id < 0) return@launch
+            if (ClipboardManager.isSecureMode) {
+                entryId = -1
+                editText.text = null
+                authenticating = true
+                val auth = try {
+                    SecureUnlockGate.requireAuthIfEnabled(this@ClipboardEditActivity)
+                } finally {
+                    authenticating = false
+                }
+                if (isFinishing || isDestroyed) return@launch
+                when (auth) {
+                    SecureUnlockGate.AuthCheckResult.Allowed -> Unit
+                    SecureUnlockGate.AuthCheckResult.Unavailable -> {
+                        toast(R.string.secure_paste_auth_unavailable)
+                        finish()
+                        return@launch
+                    }
+
+                    SecureUnlockGate.AuthCheckResult.Failed -> {
+                        toast(R.string.auth_failed)
+                        finish()
+                        return@launch
+                    }
+                }
+            }
             // get(id) only returns the masked display item in secure mode, so read exactly one
             // record with readEntry(id); the plaintext lives only as long as this activity.
             val entry = ClipboardManager.readEntry(id)
@@ -96,7 +134,7 @@ class ClipboardEditActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
-        finish()
+        if (!authenticating) finish()
     }
 
     override fun onDestroy() {

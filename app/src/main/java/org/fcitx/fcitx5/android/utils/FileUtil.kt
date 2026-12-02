@@ -11,7 +11,8 @@ import java.io.IOException
 
 object FileUtil {
 
-    private fun File.isSymlink(): Boolean = OsConstants.S_ISLNK(Os.lstat(path).st_mode)
+    fun isSymlink(file: File): Boolean =
+        runCatching { OsConstants.S_ISLNK(Os.lstat(file.path).st_mode) }.getOrDefault(false)
 
     /**
      * Delete a [File].
@@ -21,13 +22,13 @@ object FileUtil {
     fun removeFile(file: File) = runCatching {
         if (!file.exists())
             return@runCatching
-        val result = if (file.isSymlink()) {
+        val result = if (isSymlink(file)) {
             file.delete()
         } else if (file.isDirectory) {
             file.walkBottomUp()
                 .onEnter {
                     // delete symlink (to directory) instead of entering it
-                    if (it.isSymlink()) {
+                    if (isSymlink(it)) {
                         it.delete()
                         false
                     } else {

@@ -130,11 +130,11 @@ class DataDescriptorPlugin : Plugin<Project> {
                     ?.getOrNull()
                     ?: mutableMapOf()
 
-            fun File.allParents(): List<File> =
-                if (parentFile == null || parentFile.path in map)
-                    listOf()
-                else
-                    listOf(parentFile) + parentFile.allParents()
+            fun File.allParents(): List<File> {
+                val parent = parentFile ?: return listOf()
+                val parentKey = parent.path.replace(File.separatorChar, '/')
+                return if (parentKey in map) listOf() else listOf(parent) + parent.allParents()
+            }
             inputChanges.getFileChanges(inputDir).forEach { change ->
                 if (change.file.name == file.name)
                     return@forEach
@@ -150,7 +150,7 @@ class DataDescriptorPlugin : Plugin<Project> {
             // calculate dirs
             inputDir.asFileTree.forEach {
                 it.relativeTo(file.parentFile).allParents().forEach { p ->
-                    map[p.path] = ""
+                    map[p.path.replace(File.separatorChar, '/')] = ""
                 }
             }
             serialize(map.toSortedMap(), symlinks.get())
