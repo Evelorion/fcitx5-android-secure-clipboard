@@ -24,6 +24,8 @@ object ThemeManager {
     }
 
     val BuiltinThemes = listOf(
+        ThemePreset.GboardLight,
+        ThemePreset.GboardDark,
         ThemePreset.MaterialLight,
         ThemePreset.MaterialDark,
         ThemePreset.PixelLight,
@@ -35,14 +37,16 @@ object ThemeManager {
         ThemePreset.AMOLEDBlack,
     )
 
-    val DefaultTheme = ThemePreset.PixelDark
+    val DefaultTheme = ThemePreset.GboardDark
 
     private var monetThemes = listOf(ThemeMonet.getLight(), ThemeMonet.getDark())
 
     private val customThemes: MutableList<Theme.Custom> = ThemeFilesManager.listThemes()
 
     fun getTheme(name: String) =
-        customThemes.find { it.name == name } ?: BuiltinThemes.find { it.name == name }
+        customThemes.find { it.name == name }
+            ?: monetThemes.find { it.name == name }
+            ?: BuiltinThemes.find { it.name == name }
 
     fun getAllThemes() = customThemes + monetThemes + BuiltinThemes
 

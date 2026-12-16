@@ -310,6 +310,12 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
                 onGestureListener = swipeHideKeyboardCallback
             }
             buttonsUi.apply {
+                emojiButton.setOnClickListener {
+                    commonKeyActionListener.listener.onKeyAction(
+                        org.fcitx.fcitx5.android.input.keyboard.KeyAction.PickerSwitchAction(),
+                        org.fcitx.fcitx5.android.input.keyboard.KeyActionListener.Source.Keyboard
+                    )
+                }
                 undoButton.setOnClickListener {
                     service.sendCombinationKeyEvents(KeyEvent.KEYCODE_Z, ctrl = true)
                 }

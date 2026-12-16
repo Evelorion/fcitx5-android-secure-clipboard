@@ -29,6 +29,15 @@ class AddonConfigFragment : FcitxPreferenceFragment() {
                     )
                 )
             }
+        } else if (addon == "rime") {
+            raw.findByName("desc")?.subItems?.firstOrNull()?.let {
+                it.subItems = (it.subItems ?: emptyArray()) + RawConfig(
+                    "AndroidWanxiang", subItems = arrayOf(
+                        RawConfig("Type", "External"),
+                        RawConfig("Description", getString(R.string.wanxiang_grammar_title))
+                    )
+                )
+            }
         }
         return raw
     }

@@ -103,8 +103,13 @@ object DataManager {
 
         Timber.d("Detected plugin packages: ${pluginPackages.joinToString()}")
 
-        // Parse plugin.xml
+        // Parse plugin.xml (skip external plugin.rime because Rime is now built directly into :app)
+        val builtinPluginPackages = setOf("${BuildConfig.APPLICATION_ID}.plugin.rime")
         for (packageName in pluginPackages) {
+            if (packageName in builtinPluginPackages) {
+                Timber.i("Skipping external plugin $packageName because it is built into main app")
+                continue
+            }
             val res = runCatching { pm.getResourcesForApplication(packageName) }.getOrElse {
                 Timber.w(it, "Failed to get resources for plugin $packageName")
                 continue

@@ -33,6 +33,7 @@ import org.fcitx.fcitx5.android.ui.main.settings.behavior.SymbolSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.global.GlobalConfigFragment
 import org.fcitx.fcitx5.android.ui.main.settings.im.InputMethodConfigFragment
 import org.fcitx.fcitx5.android.ui.main.settings.im.InputMethodListFragment
+import org.fcitx.fcitx5.android.ui.main.settings.rime.WanxiangSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.security.SecureClipboardSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.theme.ThemeFragment
 import org.fcitx.fcitx5.android.utils.config.ConfigDescriptor
@@ -63,6 +64,9 @@ sealed class SettingsRoute : Parcelable {
 
     @Serializable
     data class AddonConfig(val name: String, val uniqueName: String) : SettingsRoute()
+
+    @Serializable
+    data object WanxiangGrammar : SettingsRoute()
 
     /* ========== Android ========== */
 
@@ -205,6 +209,9 @@ sealed class SettingsRoute : Parcelable {
                 label = ctx.getString(R.string.addons)
             }
             fragment<AddonConfigFragment, AddonConfig>()
+            fragment<WanxiangSettingsFragment, WanxiangGrammar> {
+                label = ctx.getString(R.string.wanxiang_grammar_title)
+            }
 
             /* ========== Android ========== */
 

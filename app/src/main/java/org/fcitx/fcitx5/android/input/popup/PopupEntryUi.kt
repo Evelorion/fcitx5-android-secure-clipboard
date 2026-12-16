@@ -26,7 +26,7 @@ class PopupEntryUi(override val ctx: Context, theme: Theme, keyHeight: Int, radi
     var lastShowTime = -1L
 
     val textView = view(::AutoScaleTextView) {
-        textSize = 23f
+        textSize = 24f
         gravity = gravityCenter
         setTextColor(theme.popupTextColor)
     }
@@ -35,9 +35,10 @@ class PopupEntryUi(override val ctx: Context, theme: Theme, keyHeight: Int, radi
         background = GradientDrawable().apply {
             cornerRadius = radius
             setColor(theme.popupBackgroundColor)
+            setStroke(dp(1), theme.dividerColor)
         }
         outlineProvider = ViewOutlineProvider.BACKGROUND
-        elevation = dp(2f)
+        elevation = dp(6f)
         add(textView, lParams(matchParent, keyHeight) {
             topOfParent()
             centerHorizontally()

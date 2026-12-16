@@ -56,7 +56,7 @@ open class HorizontalCandidateViewAdapter(val theme: Theme) :
 
     @CallSuper
     override fun onBindViewHolder(holder: CandidateViewHolder, position: Int) {
-        holder.update(position, candidates[position])
+        holder.update(position, candidates[position], isHighlighted = (position == 0))
     }
 
     @CallSuper

@@ -1,5 +1,31 @@
 # 更新日志
 
+## 1.6（2026-12-16）
+
+### 新增
+
+- **Gboard Material You (M3) 风格键盘 UI 重构**：
+  - 新增 `GboardLight` / `GboardDark` Material 3 预设主题，Android 12+ 默认启用 Monet 动态取色（Material You），低版本自动回退至 Gboard M3 亮/暗配色。
+  - 全面对齐 Gboard 视觉与交互细节：有边框圆角按键（`9dp` 圆角、`5dp` 纵向间距）、水波纹点击反馈、胶囊形回车键（`button_return`）与功能切换键（`button_layout_switch`）、右上角半透明符号角标与空格键方案标签、Gboard 九宫格展开图标（`ic_gboard_grid_24`）、胶囊形剪贴板建议气泡、紧凑圆角候选词高亮与水滴形按键气泡预览。
+  - 默认展开工具栏并开启按键热区扩展，完整保留双通道安全剪贴板盾牌摘录、历史面板及遮罩交互。
+- **单 APK 原生内置 Rime（中州韵）引擎 + 雾凇拼音（`rime-ice`）**：
+  - 将 `fcitx5-rime`（`librime 1.16.1` + `librime-lua` + `librime-octagram` + `librime-predict`）直接静态编译整合进主应用 `:app`，无需额外安装外部 `plugin.rime` 插件包（自动跳过同名外部 Rime 插件避免冲突）。
+  - 内置完整雾凇拼音（`iDvel/rime-ice`）词库、Lua 脚本、OpenCC 繁简/Emoji 滤镜及全拼 + 7 种双拼方案（自然码、小鹤、微软、搜狗、智能 ABC、拼音加加、紫光双拼）；首次安装启动自动启用并默认激活 `rime`。
+- **可选按需启用「万象 LTS 语法模型」（默认关闭、零后台下载）**：
+  - 在「设置 → 附加组件 → 中州韵 (Rime)」及主设置页新增「万象语法模型（可选）」独立管理页（`WanxiangSettingsFragment` + `WanxiangModelManager`）。
+  - 默认关闭且 APK 不打包 366 MB 模型文件；仅在用户主动开启下载时通过 HTTPS 多镜像流式下载 `wanxiang-lts-zh-hans.gram`（`383,924,268` 字节），或由用户通过 SAF 选择本地 `.gram` 文件离线导入，强制校验完整 SHA-256（`8faf066988a00fdd31e0d80f231e0b8db8ea78f3412b3214c700fd3ebb53af0e`）后自动写入 `wanxiang_grammar.yaml` 并触发 Rime 重新部署，亦支持一键停用或彻底删除模型释放空间。
+  - 为支持用户主动触发的模型下载，Manifest 新增 `android.permission.INTERNET` 权限（输入引擎与双通道安全剪贴板本身无任何联网行为）。
+
+### 安全与隐私加固
+
+- **`FcitxDataProvider` 沙箱边界校验与敏感目录隔离**：
+  - 引入 `DataProviderSandbox`，对所有 `DocumentsProvider` 请求的 `documentId` 执行 `canonicalFile` 规范化路径校验，阻断 `../` 路径穿越、软链接越界以及 `isChildDocument` 字符串前缀碰撞（如 `files_evil`）。
+  - 在目录列举、全文搜索、复制及读写接口中彻底隐藏并拦截安全剪贴板导出目录 `secure-exports`、`*.fcsc` 加密备份文件以及 `clbdb*` / `secure_clbdb*` 剪贴板数据库文件；对新建/重命名 `displayName` 做严格消毒并禁止删除、移动或重命名根目录。
+- **用户输入事件日志全面脱敏与日志页防截屏**：
+  - 重写 `FcitxEvent`（`CommitStringEvent`、`ClientPreeditEvent`、`CandidateListEvent`、`PagedCandidateEvent`、`InputPanelEvent`、`KeyEvent`、`UnknownEvent`）的 `toString()`，并清理 `FcitxInputMethodService` 中的 `updateComposingText` 与 `Skipped KeyEvent` 日志，仅保留长度、光标偏移与状态元数据，杜绝用户输入明文、拼音编码、候选词、按键 `KeySym` 及 Unicode 码点写入 Logcat。
+  - `LogActivity`（实时日志与崩溃日志页）启用 `WindowManager.LayoutParams.FLAG_SECURE`，防止日志界面被截屏、录屏或在系统最近任务缩略图中泄露。
+  - 新增 `SecurityHardeningTest` 单元测试覆盖沙箱路径穿越拦截、敏感文件隐藏及输入事件日志零明文泄露校验。
+
 ## 1.5（2026-12-02）
 
 ### 修复

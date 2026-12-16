@@ -37,7 +37,7 @@ class ClipboardEntryUi(override val ctx: Context, private val theme: Theme, radi
         minLines = 1
         maxLines = 4
         textSize = 14f
-        setPaddingDp(8, 4, 8, 4)
+        setPaddingDp(12, 8, 12, 8)
         ellipsize = TextUtils.TruncateAt.END
         setTextColor(theme.keyTextColor)
     }

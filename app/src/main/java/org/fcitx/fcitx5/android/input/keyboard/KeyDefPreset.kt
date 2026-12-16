@@ -26,7 +26,7 @@ class SymbolKey(
 ) : KeyDef(
     Appearance.Text(
         displayText = symbol,
-        textSize = 23f,
+        textSize = 21.5f,
         percentWidth = percentWidth,
         variant = variant
     ),
@@ -48,7 +48,7 @@ class AlphabetKey(
     Appearance.AltText(
         displayText = character,
         altText = punctuation,
-        textSize = 23f,
+        textSize = 21.5f,
         variant = variant
     ),
     setOf(
@@ -70,7 +70,7 @@ class AlphabetDigitKey(
     Appearance.AltText(
         displayText = character,
         altText = altText,
-        textSize = 23f
+        textSize = 21.5f
     ),
     setOf(
         Behavior.Press(KeyAction.FcitxKeyAction(character)),
@@ -115,10 +115,11 @@ class LayoutSwitchKey(
 ) : KeyDef(
     Appearance.Text(
         displayText,
-        textSize = 16f,
+        textSize = 14.5f,
         textStyle = Typeface.BOLD,
         percentWidth = percentWidth,
-        variant = variant
+        variant = variant,
+        viewId = R.id.button_layout_switch
     ),
     setOf(
         Behavior.Press(KeyAction.LayoutSwitchAction(to))
@@ -207,7 +208,7 @@ class LanguageKey : KeyDef(
 class SpaceKey : KeyDef(
     Appearance.Text(
         displayText = " ",
-        textSize = 13f,
+        textSize = 12.5f,
         percentWidth = 0f,
         border = Border.Special,
         viewId = R.id.button_space,

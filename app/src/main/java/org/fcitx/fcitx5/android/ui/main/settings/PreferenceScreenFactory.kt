@@ -126,6 +126,12 @@ object PreferenceScreenFactory {
             }
         }
 
+        fun wanxiangGrammar() = Preference(context).apply {
+            setOnPreferenceClickListener {
+                navigate(SettingsRoute.WanxiangGrammar)
+            }
+        }
+
         fun pinyinCustomPhrase() = Preference(context).apply {
             setOnPreferenceClickListener {
                 navigate(SettingsRoute.PinyinCustomPhrase)
@@ -216,6 +222,7 @@ object PreferenceScreenFactory {
                 ConfigExternal.ETy.Chttrans -> addonConfigPreference("chttrans")
                 ConfigExternal.ETy.TableGlobal -> addonConfigPreference("table")
                 ConfigExternal.ETy.AndroidTable -> tableInputMethod()
+                ConfigExternal.ETy.AndroidWanxiang -> wanxiangGrammar()
                 ConfigExternal.ETy.PinyinCustomPhrase -> pinyinCustomPhrase()
                 ConfigExternal.ETy.RimeUserDataDir -> rimeUserDataDir(
                     descriptor.description ?: descriptor.name

@@ -82,9 +82,27 @@ class PickerTabsUi(override val ctx: Context, val theme: Theme) : Ui {
         }
 
         fun setActive(active: Boolean) {
-            val color = theme.keyTextColor.alpha(if (active) 1f else 0.5f)
-            label.setTextColor(color)
-            icon.imageDrawable?.setTint(color)
+            val fg = if (active) theme.genericActiveForegroundColor else theme.keyTextColor.alpha(0.58f)
+            label.setTextColor(fg)
+            icon.imageDrawable?.setTint(fg)
+            val hIn = (ctx.resources.displayMetrics.density * 6).toInt()
+            val vIn = (ctx.resources.displayMetrics.density * 6).toInt()
+            val rad = ctx.resources.displayMetrics.density * 16f
+            root.background = if (active) {
+                android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(theme.keyPressHighlightColor),
+                    org.fcitx.fcitx5.android.input.keyboard.insetRadiusDrawable(
+                        hIn, vIn, rad, theme.genericActiveBackgroundColor
+                    ),
+                    org.fcitx.fcitx5.android.input.keyboard.insetRadiusDrawable(
+                        hIn, vIn, rad, android.graphics.Color.WHITE
+                    )
+                )
+            } else if (keyRipple) {
+                rippleDrawable(theme.keyPressHighlightColor)
+            } else {
+                null
+            }
         }
     }
 

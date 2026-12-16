@@ -60,7 +60,22 @@ class ToolButton(context: Context) : CustomGestureView(context) {
         background = if (disableAnimation) {
             circlePressHighlightDrawable(color)
         } else {
-            borderlessRippleDrawable(color, dp(20))
+            borderlessRippleDrawable(color, dp(18))
         }
+    }
+
+    fun setTonalPillBackground(@ColorInt bkgColor: Int, @ColorInt rippleColor: Int) {
+        val inset = dp(5)
+        val pill = org.fcitx.fcitx5.android.input.keyboard.insetOvalDrawable(inset, inset, bkgColor)
+        background = if (disableAnimation) {
+            pill
+        } else {
+            android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(rippleColor),
+                pill,
+                org.fcitx.fcitx5.android.input.keyboard.insetOvalDrawable(inset, inset, android.graphics.Color.WHITE)
+            )
+        }
+        padding = 0
     }
 }

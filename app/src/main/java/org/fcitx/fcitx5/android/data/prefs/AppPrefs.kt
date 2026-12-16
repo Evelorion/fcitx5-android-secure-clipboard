@@ -141,7 +141,7 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         val focusChangeResetKeyboard =
             switch(R.string.reset_keyboard_on_focus_change, "reset_keyboard_on_focus_change", true)
         val expandToolbarByDefault =
-            switch(R.string.expand_toolbar_by_default, "expand_toolbar_by_default", false)
+            switch(R.string.expand_toolbar_by_default, "expand_toolbar_by_default", true)
         val inlineSuggestions = switch(R.string.inline_suggestions, "inline_suggestions", true)
         val toolbarNumRowOnPassword =
             switch(R.string.toolbar_num_row_on_password, "toolbar_num_row_on_password", true)
@@ -167,7 +167,7 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         ) { showVoiceInputButton.getValue() || spaceLongPressVoice.getValue() }
 
         val expandKeypressArea =
-            switch(R.string.expand_keypress_area, "expand_keypress_area", false)
+            switch(R.string.expand_keypress_area, "expand_keypress_area", true)
         val swipeSymbolDirection = enumList(
             R.string.swipe_symbol_behavior,
             "swipe_symbol_behavior",
@@ -225,10 +225,10 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
                 R.string.keyboard_side_padding,
                 R.string.portrait,
                 "keyboard_side_padding",
-                0,
+                4,
                 R.string.landscape,
                 "keyboard_side_padding_landscape",
-                0,
+                4,
                 0,
                 300,
                 "dp"
@@ -245,7 +245,7 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
                 R.string.keyboard_bottom_padding,
                 R.string.portrait,
                 "keyboard_bottom_padding",
-                0,
+                4,
                 R.string.landscape,
                 "keyboard_bottom_padding_landscape",
                 0,

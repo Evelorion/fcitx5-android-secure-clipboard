@@ -19,6 +19,181 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 
+internal class DataProviderSandbox(rawBaseDir: File) {
+
+    val baseDir: File = rawBaseDir.canonicalFile
+    private val parentDir: File = baseDir.parentFile
+        ?: throw IllegalArgumentException("Provider baseDir must have a parent directory")
+    val docIdPrefix: String = "${parentDir.path}${File.separator}"
+    val rootDocId: String = docIdOf(baseDir)
+
+    fun isInsideSandbox(canonicalFile: File): Boolean {
+        val basePath = baseDir.path
+        val targetPath = canonicalFile.path
+        return targetPath == basePath ||
+            (targetPath.length > basePath.length &&
+                targetPath.startsWith(basePath) &&
+                targetPath[basePath.length] == File.separatorChar)
+    }
+
+    fun isRestrictedDisplayName(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower in RESTRICTED_DIR_NAMES ||
+            lower.endsWith(RESTRICTED_BACKUP_EXT) ||
+            lower == "clbdb" ||
+            lower.startsWith("clbdb-") ||
+            lower == "secure_clbdb" ||
+            lower.startsWith("secure_clbdb-")
+    }
+
+    fun isRestrictedPath(canonicalFile: File): Boolean {
+        if (!isInsideSandbox(canonicalFile)) return true
+        if (canonicalFile == baseDir) return false
+        val relPath = canonicalFile.relativeTo(baseDir).path
+        if (relPath.isEmpty()) return false
+        return relPath
+            .split('/', '\\')
+            .any { segment -> segment.isNotEmpty() && isRestrictedDisplayName(segment) }
+    }
+
+    fun isVisibleEntry(file: File): Boolean {
+        val canonical = try {
+            file.canonicalFile
+        } catch (_: IOException) {
+            return false
+        }
+        return isInsideSandbox(canonical) && !isRestrictedPath(canonical)
+    }
+
+    fun sanitizeDisplayName(displayName: String): String {
+        if (displayName.isBlank() ||
+            '\u0000' in displayName ||
+            displayName == "." ||
+            displayName == ".." ||
+            '/' in displayName ||
+            '\\' in displayName
+        ) {
+            throw SecurityException("Invalid document display name")
+        }
+        if (isRestrictedDisplayName(displayName)) {
+            throw SecurityException("Access to restricted document name is denied")
+        }
+        return displayName
+    }
+
+    @Throws(FileNotFoundException::class)
+    fun resolveDocId(docId: String): File {
+        if (docId.isBlank() || '\u0000' in docId) {
+            throw SecurityException("Invalid documentId")
+        }
+        val canonical = try {
+            File(docIdPrefix, docId).canonicalFile
+        } catch (e: IOException) {
+            throw SecurityException("Failed to resolve canonical document path", e)
+        }
+        if (!isInsideSandbox(canonical)) {
+            throw SecurityException("Document path escapes provider root")
+        }
+        if (isRestrictedPath(canonical)) {
+            throw FileNotFoundException("Document not found")
+        }
+        return canonical
+    }
+
+    fun docIdOf(file: File): String {
+        val canonical = try {
+            file.canonicalFile
+        } catch (e: IOException) {
+            throw SecurityException("Failed to canonicalize file path", e)
+        }
+        if (!isInsideSandbox(canonical)) {
+            throw SecurityException("File path escapes provider root")
+        }
+        return canonical.path.removePrefix(docIdPrefix)
+    }
+
+    fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {
+        val parent = runCatching { resolveDocId(parentDocumentId) }.getOrNull() ?: return false
+        val child = runCatching { resolveDocId(documentId) }.getOrNull() ?: return false
+        val parentPath = parent.path
+        val childPath = child.path
+        return childPath == parentPath ||
+            (childPath.length > parentPath.length &&
+                childPath.startsWith(parentPath) &&
+                childPath[parentPath.length] == File.separatorChar)
+    }
+
+    @Throws(FileNotFoundException::class)
+    fun createTargetFile(parentDocumentId: String, displayName: String): File {
+        val safeName = sanitizeDisplayName(displayName)
+        val parent = resolveDocId(parentDocumentId)
+        if (!parent.isDirectory) {
+            throw FileNotFoundException("Parent document is not a directory")
+        }
+        var candidate = resolveVerifiedChild(parent, safeName)
+        var noConflictId = 2
+        while (candidate.exists()) {
+            val numberedName = buildConflictDisplayName(safeName, noConflictId)
+            candidate = resolveVerifiedChild(parent, numberedName)
+            noConflictId += 1
+        }
+        return candidate
+    }
+
+    fun resolveRenameTarget(oldFile: File, displayName: String): File {
+        if (oldFile == baseDir) {
+            throw SecurityException("Cannot rename provider root")
+        }
+        val safeName = sanitizeDisplayName(displayName)
+        val parent = oldFile.parentFile
+            ?: throw SecurityException("Target document has no parent directory")
+        return resolveVerifiedChild(parent, safeName)
+    }
+
+    fun copyVisibleTree(sourceDir: File, targetDir: File): Boolean {
+        if (!isVisibleEntry(sourceDir)) return false
+        if (!targetDir.exists() && !targetDir.mkdirs()) return false
+        sourceDir.listFiles()?.forEach { child ->
+            if (!isVisibleEntry(child)) return@forEach
+            val canonicalChild = child.canonicalFile
+            val destChild = resolveVerifiedChild(targetDir, canonicalChild.name)
+            if (canonicalChild.isDirectory) {
+                if (!copyVisibleTree(canonicalChild, destChild)) return false
+            } else if (canonicalChild.isFile) {
+                canonicalChild.copyTo(destChild, overwrite = false)
+            }
+        }
+        return true
+    }
+
+    private fun resolveVerifiedChild(parent: File, childName: String): File {
+        sanitizeDisplayName(childName)
+        val canonical = try {
+            parent.resolve(childName).canonicalFile
+        } catch (e: IOException) {
+            throw SecurityException("Failed to canonicalize target path", e)
+        }
+        if (!isInsideSandbox(canonical) || canonical == baseDir || isRestrictedPath(canonical)) {
+            throw SecurityException("Target path escapes sandbox or targets restricted location")
+        }
+        if (canonical.parentFile != parent) {
+            throw SecurityException("Target path must remain direct child of parent directory")
+        }
+        return canonical
+    }
+
+    private fun buildConflictDisplayName(baseName: String, index: Int): String =
+        "$baseName ($index)"
+
+    companion object {
+        private val RESTRICTED_DIR_NAMES = setOf(
+            "secure-exports",
+            "secure_clipboard_exports"
+        )
+        private const val RESTRICTED_BACKUP_EXT = ".fcsc"
+    }
+}
+
 class FcitxDataProvider : DocumentsProvider() {
 
     companion object {
@@ -68,33 +243,34 @@ class FcitxDataProvider : DocumentsProvider() {
         private const val SEARCH_RESULTS_LIMIT = 50
     }
 
-    private lateinit var baseDir: File
-    private lateinit var docIdPrefix: String
-    private lateinit var textFilePaths: Array<String>
+    private lateinit var sandbox: DataProviderSandbox
+    private lateinit var textFilePaths: Set<String>
 
-    private val File.docId
-        get() = absolutePath.removePrefix(docIdPrefix)
+    private val File.docId: String
+        get() = sandbox.docIdOf(this)
 
-    private fun fileFromDocId(docId: String) = File(docIdPrefix, docId)
+    private fun fileFromDocId(docId: String): File = sandbox.resolveDocId(docId)
 
     override fun onCreate(): Boolean {
-        baseDir = context!!.getExternalFilesDir(null) ?: return false
-        docIdPrefix = "${baseDir.parent}${File.separator}"
-        textFilePaths = Array(TEXT_FILES.size) { baseDir.resolve(TEXT_FILES[it]).absolutePath }
+        val rawBaseDir = context!!.getExternalFilesDir(null) ?: return false
+        sandbox = DataProviderSandbox(rawBaseDir)
+        textFilePaths = TEXT_FILES
+            .map { sandbox.baseDir.resolve(it).canonicalPath }
+            .toSet()
         return true
     }
 
     override fun queryRoots(projection: Array<String>?) =
         MatrixCursor(projection ?: DEFAULT_ROOT_PROJECTION).apply {
             newRow().apply {
-                add(Root.COLUMN_ROOT_ID, baseDir.docId)
+                add(Root.COLUMN_ROOT_ID, sandbox.rootDocId)
                 add(
                     Root.COLUMN_FLAGS,
                     Root.FLAG_SUPPORTS_CREATE or Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_SEARCH or Root.FLAG_SUPPORTS_IS_CHILD
                 )
                 add(Root.COLUMN_ICON, R.mipmap.app_icon)
                 add(Root.COLUMN_TITLE, context!!.getString(R.string.app_name))
-                add(Root.COLUMN_DOCUMENT_ID, baseDir.docId)
+                add(Root.COLUMN_DOCUMENT_ID, sandbox.rootDocId)
                 add(Root.COLUMN_MIME_TYPES, MIME_TYPE_WILDCARD)
             }
         }
@@ -109,8 +285,10 @@ class FcitxDataProvider : DocumentsProvider() {
         projection: Array<String>?,
         sortOrder: String?
     ) = MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION).apply {
-        fileFromDocId(parentDocumentId).listFiles()?.forEach {
-            newRowFromFile(it)
+        fileFromDocId(parentDocumentId).listFiles()?.forEach { child ->
+            if (sandbox.isVisibleEntry(child)) {
+                newRowFromFile(child.canonicalFile)
+            }
         }
     }
 
@@ -150,25 +328,27 @@ class FcitxDataProvider : DocumentsProvider() {
                 newFile.createNewFile()
             }
             if (!ok) {
-                throw FileNotFoundException("createDocument id=${newFile.path} failed")
+                throw FileNotFoundException("createDocument failed")
             }
         } catch (e: IOException) {
-            throw FileNotFoundException("createDocument id=${newFile.path} failed: ${e.message}")
+            throw FileNotFoundException("createDocument failed")
         }
         return newFile.docId
     }
 
     @Throws(FileNotFoundException::class)
     override fun deleteDocument(documentId: String) {
-        fileFromDocId(documentId).apply {
-            val ok = if (isDirectory) {
-                deleteRecursively()
-            } else {
-                delete()
-            }
-            if (!ok) {
-                throw FileNotFoundException("deleteDocument id=$documentId failed")
-            }
+        val target = fileFromDocId(documentId)
+        if (target == sandbox.baseDir) {
+            throw SecurityException("Cannot delete provider root")
+        }
+        val ok = if (target.isDirectory) {
+            target.deleteRecursively()
+        } else {
+            target.delete()
+        }
+        if (!ok) {
+            throw FileNotFoundException("deleteDocument failed")
         }
     }
 
@@ -177,26 +357,29 @@ class FcitxDataProvider : DocumentsProvider() {
     }
 
     override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {
-        return documentId.startsWith(parentDocumentId)
+        return sandbox.isChildDocument(parentDocumentId, documentId)
     }
 
     @Throws(FileNotFoundException::class)
     override fun copyDocument(sourceDocumentId: String, targetParentDocumentId: String): String {
         val oldFile = fileFromDocId(sourceDocumentId)
+        if (oldFile == sandbox.baseDir) {
+            throw SecurityException("Cannot copy provider root")
+        }
         val newFile = createAbstractFile(targetParentDocumentId, oldFile.name)
-        oldFile.apply {
-            try {
-                val ok = if (isDirectory) {
-                    copyRecursively(newFile)
-                } else {
-                    copyTo(newFile).exists()
-                }
-                if (!ok) {
-                    throw FileNotFoundException("copyDocument id=$sourceDocumentId to ${newFile.docId} failed")
-                }
-            } catch (e: Exception) {
-                throw FileNotFoundException("copyDocument id=$sourceDocumentId to ${newFile.docId} failed: ${e.message}")
+        try {
+            val ok = if (oldFile.isDirectory) {
+                sandbox.copyVisibleTree(oldFile, newFile)
+            } else {
+                oldFile.copyTo(newFile).exists()
             }
+            if (!ok) {
+                throw FileNotFoundException("copyDocument failed")
+            }
+        } catch (e: FileNotFoundException) {
+            throw e
+        } catch (_: Exception) {
+            throw FileNotFoundException("copyDocument failed")
         }
         return newFile.docId
     }
@@ -204,11 +387,13 @@ class FcitxDataProvider : DocumentsProvider() {
     @Throws(FileNotFoundException::class)
     override fun renameDocument(documentId: String, displayName: String): String {
         val oldFile = fileFromDocId(documentId)
-        val newFile = oldFile.resolveSibling(displayName)
+        val newFile = sandbox.resolveRenameTarget(oldFile, displayName)
         if (newFile.exists()) {
-            throw FileNotFoundException("renameDocument id=$documentId to $displayName failed: target exists")
+            throw FileNotFoundException("renameDocument failed: target exists")
         }
-        oldFile.renameTo(newFile)
+        if (!oldFile.renameTo(newFile)) {
+            throw FileNotFoundException("renameDocument failed")
+        }
         return newFile.docId
     }
 
@@ -219,8 +404,17 @@ class FcitxDataProvider : DocumentsProvider() {
         targetParentDocumentId: String
     ): String {
         val oldFile = fileFromDocId(sourceDocumentId)
+        if (oldFile == sandbox.baseDir) {
+            throw SecurityException("Cannot move provider root")
+        }
+        val expectedParent = fileFromDocId(sourceParentDocumentId)
+        if (oldFile.parentFile != expectedParent) {
+            throw SecurityException("Source parent mismatch")
+        }
         val newFile = createAbstractFile(targetParentDocumentId, oldFile.name)
-        oldFile.renameTo(newFile)
+        if (!oldFile.renameTo(newFile)) {
+            throw FileNotFoundException("moveDocument failed")
+        }
         return newFile.docId
     }
 
@@ -231,35 +425,33 @@ class FcitxDataProvider : DocumentsProvider() {
         projection: Array<String>?
     ) = MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION).apply {
         val q = query.lowercase()
-        fileFromDocId(rootId).walk()
-            .filter { it.name.lowercase().contains(q) }
+        val searchRoot = fileFromDocId(rootId)
+        searchRoot.walkTopDown()
+            .onEnter { dir -> sandbox.isVisibleEntry(dir) }
+            .filter { file ->
+                file != searchRoot &&
+                    sandbox.isVisibleEntry(file) &&
+                    file.name.lowercase().contains(q)
+            }
             .take(SEARCH_RESULTS_LIMIT)
-            .forEach { newRowFromFile(it) }
+            .forEach { newRowFromFile(it.canonicalFile) }
     }
 
     private val File.mimeType: String
         get() = when {
             isDirectory -> Document.MIME_TYPE_DIR
             TEXT_EXTENSIONS.contains(extension) -> MIME_TYPE_TEXT
-            textFilePaths.contains(absolutePath) -> MIME_TYPE_TEXT
+            textFilePaths.contains(canonicalPath) -> MIME_TYPE_TEXT
             else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: MIME_TYPE_BIN
         }
 
-    private fun createAbstractFile(parentDocumentId: String, displayName: String): File {
-        val parent = fileFromDocId(parentDocumentId)
-        var newFile = parent.resolve(displayName)
-        var noConflictId = 2
-        while (newFile.exists()) {
-            newFile = parent.resolve("$displayName ($noConflictId)")
-            noConflictId += 1
-        }
-        return newFile
-    }
+    private fun createAbstractFile(parentDocumentId: String, displayName: String): File =
+        sandbox.createTargetFile(parentDocumentId, displayName)
 
     @Throws(FileNotFoundException::class)
     private fun MatrixCursor.newRowFromFile(file: File) {
         if (!file.exists()) {
-            throw FileNotFoundException("File(path=${file.absolutePath}) not found")
+            throw FileNotFoundException("Document not found")
         }
 
         val mimeType = file.mimeType
@@ -272,7 +464,7 @@ class FcitxDataProvider : DocumentsProvider() {
                 Document.FLAG_SUPPORTS_WRITE
             }
         }
-        if (file.parentFile?.canWrite() == true) {
+        if (file != sandbox.baseDir && file.parentFile?.canWrite() == true) {
             flags = flags or
                     Document.FLAG_SUPPORTS_DELETE or
                     Document.FLAG_SUPPORTS_RENAME

@@ -25,7 +25,7 @@ class CandidateItemUi(override val ctx: Context, val theme: Theme) : Ui {
 
     private val text = view(::AutoScaleTextView) {
         scaleMode = AutoScaleTextView.Mode.Proportional
-        textSize = 20f // sp
+        textSize = 18.5f // sp (Gboard clean candidate scale)
         isSingleLine = true
         gravity = gravityCenter
         setTextColor(theme.candidateTextColor)
@@ -44,9 +44,35 @@ class CandidateItemUi(override val ctx: Context, val theme: Theme) : Ui {
         })
     }
 
-    fun updateCandidate(candidate: CandidateWord) {
-        val fg = theme.candidateTextColor
+    fun updateCandidate(candidate: CandidateWord, highlighted: Boolean = false) {
+        val fg = if (highlighted) theme.genericActiveForegroundColor else theme.candidateTextColor
         val altFg = theme.candidateCommentColor
+        text.setTypeface(
+            text.typeface,
+            if (highlighted) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL
+        )
+        val hInset = ctx.resources.displayMetrics.density.let { (4 * it).toInt() }
+        val vInset = ctx.resources.displayMetrics.density.let { (5 * it).toInt() }
+        val pillRadius = ctx.resources.displayMetrics.density * 18f
+        root.background = if (highlighted) {
+            android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(theme.keyPressHighlightColor),
+                org.fcitx.fcitx5.android.input.keyboard.insetRadiusDrawable(
+                    hInset, vInset, pillRadius, theme.genericActiveBackgroundColor
+                ),
+                org.fcitx.fcitx5.android.input.keyboard.insetRadiusDrawable(
+                    hInset, vInset, pillRadius, android.graphics.Color.WHITE
+                )
+            )
+        } else {
+            android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(theme.keyPressHighlightColor),
+                null,
+                org.fcitx.fcitx5.android.input.keyboard.insetRadiusDrawable(
+                    hInset, vInset, pillRadius, android.graphics.Color.WHITE
+                )
+            )
+        }
         text.text = buildSpannedString {
             color(fg) {
                 append(candidate.text)

@@ -210,13 +210,38 @@ abstract class KeyView(ctx: Context, val theme: Theme, val def: KeyDef.Appearanc
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        if (bordered) return
+        if (bordered) {
+            // Gboard signature capsule pill keys for Return and ?123 / ABC layout switch
+            if (def.viewId == R.id.button_return || def.viewId == R.id.button_layout_switch) {
+                val pillRadius = kotlin.math.max(radius, (h - vMargin * 2) / 2f)
+                val bkgColor = when (def.variant) {
+                    Variant.Normal, Variant.AltForeground -> theme.keyBackgroundColor
+                    Variant.Alternative -> theme.altKeyBackgroundColor
+                    Variant.Accent -> theme.accentKeyBackgroundColor
+                }
+                val borderOrShadowWidth = dp(1)
+                appearanceView.background = if (borderStroke) borderedKeyBackgroundDrawable(
+                    bkgColor, theme.keyShadowColor,
+                    pillRadius, borderOrShadowWidth, hMargin, vMargin
+                ) else shadowedKeyBackgroundDrawable(
+                    bkgColor, theme.keyShadowColor,
+                    pillRadius, borderOrShadowWidth, hMargin, vMargin
+                )
+                setupPressHighlight(
+                    insetRadiusDrawable(
+                        hMargin, vMargin, pillRadius,
+                        if (rippled) Color.WHITE else theme.keyPressHighlightColor
+                    )
+                )
+            }
+            return
+        }
         when (def.viewId) {
             R.id.button_space -> {
-                val bkgRadius = dp(3f)
-                val minHeight = dp(26)
-                val hInset = dp(10)
-                val vInset = if (h < minHeight) 0 else min((h - minHeight) / 2, dp(16))
+                val bkgRadius = dp(14f)
+                val minHeight = dp(32)
+                val hInset = dp(6)
+                val vInset = if (h < minHeight) 0 else min((h - minHeight) / 2, dp(10))
                 appearanceView.background = insetRadiusDrawable(
                     hInset, vInset, bkgRadius, theme.spaceBarColor
                 )
@@ -231,16 +256,18 @@ abstract class KeyView(ctx: Context, val theme: Theme, val def: KeyDef.Appearanc
                 )
             }
             R.id.button_return -> {
-                val drawableSize = min(min(w, h), dp(35))
-                val hInset = (w - drawableSize) / 2
-                val vInset = (h - drawableSize) / 2
-                appearanceView.background = insetOvalDrawable(
-                    hInset, vInset, theme.accentKeyBackgroundColor
+                val pillHeight = min(h - dp(10), dp(40))
+                val hInset = dp(4)
+                val vInset = kotlin.math.max(0, (h - pillHeight) / 2)
+                val pillRadius = pillHeight / 2f
+                appearanceView.background = insetRadiusDrawable(
+                    hInset, vInset, pillRadius, theme.accentKeyBackgroundColor
                 )
                 appearanceView.padding = 0
                 setupPressHighlight(
-                    insetOvalDrawable(
-                        hInset, vInset, if (rippled) Color.WHITE else theme.keyPressHighlightColor
+                    insetRadiusDrawable(
+                        hInset, vInset, pillRadius,
+                        if (rippled) Color.WHITE else theme.keyPressHighlightColor
                     )
                 )
             }
@@ -267,6 +294,9 @@ open class TextKeyView(ctx: Context, theme: Theme, def: KeyDef.Appearance.Text) 
                 Variant.Accent -> theme.accentKeyTextColor
             }
         )
+        if (def.viewId == R.id.button_space) {
+            alpha = 0.68f
+        }
     }
 
     init {
@@ -284,9 +314,9 @@ class AltTextKeyView(ctx: Context, theme: Theme, def: KeyDef.Appearance.AltText)
     val altText = view(::AutoScaleTextView) {
         isClickable = false
         isFocusable = false
-        // TODO hardcoded alt text size
-        setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.666667f)
-        setTypeface(typeface, Typeface.BOLD)
+        setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10f)
+        setTypeface(typeface, Typeface.NORMAL)
+        alpha = 0.68f
         text = def.altText
         textDirection = View.TEXT_DIRECTION_FIRST_STRONG_LTR
         setTextColor(
@@ -318,7 +348,7 @@ class AltTextKeyView(ctx: Context, theme: Theme, def: KeyDef.Appearance.AltText)
             // reset
             bottomToBottom = unset; bottomMargin = 0
             // set
-            topToTop = parentId; topMargin = vMargin
+            topToTop = parentId; topMargin = vMargin + dp(2)
             leftToLeft = unset
             rightToRight = parentId; rightMargin = hMargin + dp(4)
         }

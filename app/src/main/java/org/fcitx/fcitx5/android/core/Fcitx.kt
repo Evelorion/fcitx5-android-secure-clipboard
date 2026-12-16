@@ -403,7 +403,16 @@ class Fcitx(private val context: Context) : FcitxAPI, FcitxLifecycleOwner {
 
         // will be called in fcitx main thread
         private fun onFirstRun() {
-            Timber.i("onFirstRun")
+            Timber.i("onFirstRun: enabling built-in Rime (rime-ice + wanxiang) as default IME")
+            val available = availableInputMethods()?.map { it.uniqueName }?.toSet().orEmpty()
+            if ("rime" in available) {
+                val enabled = buildList {
+                    if ("keyboard-us" in available) add("keyboard-us")
+                    add("rime")
+                }.toTypedArray()
+                setEnabledInputMethods(enabled)
+                setInputMethod("rime")
+            }
         }
 
         /**

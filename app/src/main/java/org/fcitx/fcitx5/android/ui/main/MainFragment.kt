@@ -82,6 +82,11 @@ class MainFragment : PaddingPreferenceFragment() {
                     R.drawable.ic_baseline_extension_24,
                     SettingsRoute.AddonList
                 )
+                addDestinationPreference(
+                    R.string.wanxiang_grammar_title,
+                    R.drawable.ic_status_rime,
+                    SettingsRoute.WanxiangGrammar
+                )
             }
             addCategory("Android") {
                 addDestinationPreference(

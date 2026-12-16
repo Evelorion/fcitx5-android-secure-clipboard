@@ -10,6 +10,7 @@ find_package(fcitx5 REQUIRED CONFIG)
 get_target_property(FCITX5_CMAKE_MODULES fcitx5::cmake INTERFACE_INCLUDE_DIRECTORIES)
 set(CMAKE_MODULE_PATH ${FCITX5_CMAKE_MODULES} ${CMAKE_MODULE_PATH})
 
+find_package(ECM MODULE REQUIRED)
 find_package(Fcitx5Core MODULE)
 find_package(Fcitx5Module MODULE)
 
@@ -30,6 +31,28 @@ add_subdirectory(po)
 add_subdirectory(androidfrontend)
 add_subdirectory(androidkeyboard)
 add_subdirectory(androidnotification)
+
+# Built-in Rime engine (librime 1.16.1 + librime-lua + librime-octagram + librime-predict)
+set(Rime_VERSION "1.16.1")
+set(Rime_dependencies
+        log
+        "${PREBUILT_DIR}/glog/${ANDROID_ABI}/lib/libglog.a"
+        "${PREBUILT_DIR}/leveldb/${ANDROID_ABI}/lib/libleveldb.a"
+        "${PREBUILT_DIR}/lua/${ANDROID_ABI}/lib/liblua_static.a"
+        "${PREBUILT_DIR}/marisa/${ANDROID_ABI}/lib/libmarisa.a"
+        "${PREBUILT_DIR}/opencc/${ANDROID_ABI}/lib/libopencc.a"
+        "${PREBUILT_DIR}/yaml-cpp/${ANDROID_ABI}/lib/libyaml-cpp.a"
+        )
+add_library(Rime_static STATIC IMPORTED)
+set_target_properties(Rime_static PROPERTIES
+        IMPORTED_LOCATION "${PREBUILT_DIR}/librime/${ANDROID_ABI}/lib/librime.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${PREBUILT_DIR}/librime/${ANDROID_ABI}/include"
+        INTERFACE_LINK_LIBRARIES "${Rime_dependencies}"
+        )
+set(RIME_TARGET $<LINK_LIBRARY:WHOLE_ARCHIVE,Rime_static>)
+set(RIME_DATA_DIR "${CMAKE_INSTALL_DATADIR}/rime-data")
+set(PLUGIN_RIME_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../plugin/rime/src/main/cpp")
+add_subdirectory("${PLUGIN_RIME_CPP_DIR}/fcitx5-rime" "${CMAKE_CURRENT_BINARY_DIR}/fcitx5-rime")
 
 # prebuilt libuv
 set(libuv_DIR "${PREBUILT_DIR}/libuv/${ANDROID_ABI}/lib/cmake/libuv")
@@ -88,3 +111,22 @@ install(DIRECTORY "${PREBUILT_DIR}/chinese-addons-data/pinyinhelper" DESTINATION
 install(DIRECTORY "${PREBUILT_DIR}/libime/table" DESTINATION "${FCITX_INSTALL_PKGDATADIR}" COMPONENT prebuilt-assets)
 install(DIRECTORY "${PREBUILT_DIR}/libime/data/" DESTINATION "${FCITX_INSTALL_DATADIR}/libime" COMPONENT prebuilt-assets)
 install(DIRECTORY "${PREBUILT_DIR}/opencc/data/" DESTINATION "${FCITX_INSTALL_DATADIR}/opencc" COMPONENT prebuilt-assets)
+
+# Built-in Rime shared data: fcitx5.yaml + rime-prelude + Rime-Ice (雾凇拼音) + Wanxiang grammar config
+install(FILES
+        "${PLUGIN_RIME_CPP_DIR}/fcitx5-rime/data/fcitx5.yaml"
+        "${PLUGIN_RIME_CPP_DIR}/rime-prelude/key_bindings.yaml"
+        "${PLUGIN_RIME_CPP_DIR}/rime-prelude/punctuation.yaml"
+        "${PLUGIN_RIME_CPP_DIR}/rime-prelude/symbols.yaml"
+        DESTINATION "${FCITX_INSTALL_DATADIR}/rime-data"
+        COMPONENT prebuilt-assets
+        )
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/rime-ice-data/"
+        DESTINATION "${FCITX_INSTALL_DATADIR}/rime-data"
+        COMPONENT prebuilt-assets
+        PATTERN "opencc" EXCLUDE
+        )
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/rime-ice-data/opencc/"
+        DESTINATION "${FCITX_INSTALL_DATADIR}/opencc"
+        COMPONENT prebuilt-assets
+        )

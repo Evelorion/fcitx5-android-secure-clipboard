@@ -48,16 +48,19 @@ class PopupComponent :
         context.dp(ThemeManager.prefs.keyVerticalMargin.getValue())
     }
     private val popupWidth by lazy {
-        context.dp(38)
+        context.dp(44)
     }
     private val popupHeight by lazy {
-        context.dp(116)
+        context.dp(118)
     }
     private val popupKeyHeight by lazy {
-        context.dp(48)
+        context.dp(50)
     }
     private val popupRadius by lazy {
-        context.dp(ThemeManager.prefs.keyRadius.getValue()).toFloat()
+        kotlin.math.max(
+            context.dp(ThemeManager.prefs.keyRadius.getValue()).toFloat(),
+            context.dp(14).toFloat()
+        )
     }
     private val hideThreshold = 100L
 

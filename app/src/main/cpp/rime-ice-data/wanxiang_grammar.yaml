@@ -1,0 +1,5 @@
+# Default shared configuration: Wanxiang grammar model is optional and disabled by default.
+# When the user enables & downloads it in App Settings, user_data_dir/wanxiang_grammar.yaml overrides this file.
+# encoding: utf-8
+
+grammar: {}

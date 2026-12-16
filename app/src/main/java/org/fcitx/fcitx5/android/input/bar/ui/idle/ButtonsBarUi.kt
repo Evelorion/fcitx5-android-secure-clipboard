@@ -29,24 +29,12 @@ class ButtonsBarUi(override val ctx: Context, private val theme: Theme) : Ui {
         root.addView(it, FlexboxLayout.LayoutParams(size, size))
     }
 
-    val undoButton = toolButton(R.drawable.ic_baseline_undo_24).apply {
-        contentDescription = ctx.getString(R.string.undo)
-    }
-
-    val redoButton = toolButton(R.drawable.ic_baseline_redo_24).apply {
-        contentDescription = ctx.getString(R.string.redo)
-    }
-
-    val cursorMoveButton = toolButton(R.drawable.ic_cursor_move).apply {
-        contentDescription = ctx.getString(R.string.text_editing)
+    val emojiButton = toolButton(R.drawable.ic_baseline_tag_faces_24).apply {
+        contentDescription = ctx.getString(R.string.emoji)
     }
 
     val clipboardButton = toolButton(R.drawable.ic_clipboard).apply {
         contentDescription = ctx.getString(R.string.clipboard)
-    }
-
-    val moreButton = toolButton(R.drawable.ic_baseline_more_horiz_24).apply {
-        contentDescription = ctx.getString(R.string.status_area)
     }
 
     /**
@@ -57,6 +45,22 @@ class ButtonsBarUi(override val ctx: Context, private val theme: Theme) : Ui {
     val shieldButton = toolButton(R.drawable.ic_shield_24).apply {
         contentDescription = ctx.getString(R.string.secure_capture_shield)
         visibility = View.GONE
+    }
+
+    val cursorMoveButton = toolButton(R.drawable.ic_cursor_move).apply {
+        contentDescription = ctx.getString(R.string.text_editing)
+    }
+
+    val undoButton = toolButton(R.drawable.ic_baseline_undo_24).apply {
+        contentDescription = ctx.getString(R.string.undo)
+    }
+
+    val redoButton = toolButton(R.drawable.ic_baseline_redo_24).apply {
+        contentDescription = ctx.getString(R.string.redo)
+    }
+
+    val moreButton = toolButton(R.drawable.ic_baseline_more_horiz_24).apply {
+        contentDescription = ctx.getString(R.string.status_area)
     }
 
 }

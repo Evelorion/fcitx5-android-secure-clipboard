@@ -112,8 +112,18 @@ class DataDescriptorPlugin : Plugin<Project> {
             json.decodeFromString<DataDescriptor>(file.readText()).files
 
         companion object {
-            fun sha256(file: File): String =
-                ByteSource.wrap(file.readBytes()).hash(Hashing.sha256()).toString()
+            fun sha256(file: File): String {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(64 * 1024)
+                file.inputStream().use { input ->
+                    var read = input.read(buffer)
+                    while (read > 0) {
+                        digest.update(buffer, 0, read)
+                        read = input.read(buffer)
+                    }
+                }
+                return digest.digest().joinToString("") { "%02x".format(it) }
+            }
         }
 
         @TaskAction

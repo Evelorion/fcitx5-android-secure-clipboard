@@ -5,8 +5,8 @@
 
 - 上游基线：eb5b50216e70484a009933d9519db76005f1faf3（master）
 - 许可证：LGPL-2.1-or-later（与上游一致）
-- 当前版本：**1.5**（更新日志见 [CHANGELOG.md](CHANGELOG.md)）
-- 构建产物：Release 中提供 **release 签名发行包**（arm64-v8a，R8 混淆）与 debug 测试包；均为本机自签，签名密钥不随仓库分发。
+- 当前版本：**1.6**（更新日志见 [CHANGELOG.md](CHANGELOG.md)）
+- 构建产物：Release 中提供 **release 签名发行包**（arm64-v8a，R8 压缩，内置 Rime + 雾凇拼音）与 **debug 签名测试包**；均为本机自签，签名密钥不随仓库分发。
 
 > 本仓库文档与代码只描述**相对上游的修改**；上游原有的输入法功能不在这里重复介绍。
 
@@ -21,7 +21,7 @@
 | app/src/main/java/.../ui/securecapture/{BaseSecureCaptureActivity,SecureCaptureActivity,SecureShareReceiverActivity}.kt | 三个安全入口的确认 UI（FLAG_SECURE、遮罩、启动限流 5 次/2 秒） |
 | .../ui/securecapture/{SecureCaptureValidator,SecureUnlockGate,SecureUnlockActivity}.kt | 参数校验、设备凭据解锁 |
 | .../input/secureclipboard/{SelectedTextCaptureController,SelectedTextPolicy}.kt | 输入法内“读取选中文字”按钮的策略与采集 |
-| .../AndroidManifest.xml | 注册 PROCESS_TEXT / SEND 入口（未导出组件、无 INTERNET） |
+| .../AndroidManifest.xml | 注册 PROCESS_TEXT / SEND 入口（未导出组件；1.6 起仅可选万象模型下载器在用户手动点击下载时使用 INTERNET） |
 
 ### 2. 新增：普通复制保护（通道 B —— 加密后立即清空）
 
@@ -97,13 +97,21 @@
 - 中英文 strings.xml 新增安全剪贴板文案；
 - Room schema app/schemas/...SecureClipboardDatabase/1.json。
 
-## 二、我没有改的部分（保持上游行为）
+### 9. 1.6 新增：Gboard Material You UI、内置 Rime + 雾凇拼音、可选万象语法模型与安全加固
 
-- **词库与输入引擎**：libime、拼音/双拼/五笔/码表/自然码、用户词典、语言模型、输入法配置页——未改一行；
-- **插件加载协议**：FcitxRemoteService binder 接口、permission.IPC / permission.PLUGIN 签名权限、插件包扫描与加载逻辑；
-- **原生库与构建**：CMake、NDK、fcitx5/libime 原生代码；
-- **主题、键盘布局、候选窗口、表情/符号**等；
-- 默认关闭安全模式，普通用户不开启时行为与上游一致。
+- **Gboard Material You (M3) 键盘 UI**：新增 `GboardLight` / `GboardDark` 主题并在 Android 12+ 默认启用 Monet 动态取色，重构圆角按键边框、胶囊形回车与功能切换键、水波纹反馈、候选栏、按键预览气泡与胶囊形剪贴板建议条，同时 100% 保留双通道安全剪贴板交互。
+- **单 APK 内置 Rime + 雾凇拼音（`rime-ice`）**：主包直接集成 `librime 1.16.1`（含 `lua` / `octagram` / `predict`）及雾凇拼音全拼 + 7 种双拼词库与 OpenCC 滤镜，无需额外安装 `plugin.rime`，首次启动默认激活中州韵（Rime）。
+- **可选万象 LTS 语法模型（按需下载/离线导入）**：默认关闭、零后台联网；用户可在设置中按需通过 HTTPS（强制 SHA-256 校验）下载或从本地导入 `wanxiang-lts-zh-hans.gram`（~366 MB）并自动重部署 Rime，支持随时停用或删除模型。
+- **隐私与安全进一步加固**：
+  - `FcitxDataProvider` 增加 `canonicalFile` 沙箱边界校验，阻断 `../` 路径穿越与前缀伪造，并彻底隐藏/拦截 `secure-exports`、`*.fcsc` 加密备份及 `clbdb*` / `secure_clbdb*` 文件；
+  - `FcitxEvent` 与 `FcitxInputMethodService` 全面脱敏用户输入、拼音 preedit、候选词与按键码日志；
+  - `LogActivity` 增加 `FLAG_SECURE` 防截屏/防最近任务缩略图泄露；新增 `SecurityHardeningTest` 单测覆盖。
+
+## 二、保持上游兼容的部分
+
+- **原有内置输入引擎与词库**：libime 拼音/双拼/五笔/码表、用户词典、输入法配置框架保持兼容，并在 1.6 起额外内置 Rime + 雾凇拼音；
+- **插件加载协议**：FcitxRemoteService binder 接口、permission.IPC / permission.PLUGIN 签名权限、插件包扫描与加载逻辑保持兼容（自动跳过已内置的同名外部 `plugin.rime`）；
+- 默认关闭安全剪贴板模式与万象语法模型，普通用户不开启时零额外打扰。
 
 词库回归实测（模拟器）：输入 nihao → 候选 1. 你好 / 2. 👋 / 3. 拟好 …，提交得到“你好”；用户词库 user.dict/user.history 自动生成更新；16 项内置附加组件全部加载。详见 docs/security/evidence/emulator-dictionary-function-check.md。
 
@@ -159,8 +167,8 @@
 
 ## 四、实测与交付
 
-- 构建：:app:assembleDebug 成功（arm64-v8a 69,819,756 字节，无 INTERNET 权限）；:app:assembleRelease 成功产出 release 签名发行包（arm64-v8a 54,681,835 字节，R8，无 INTERNET 权限，apksigner v1+v2 通过）；
-- 单测：81 个安全剪贴板 JVM 单测全部通过；
+- 构建：`:app:assembleRelease` 成功产出 release 签名发行包（arm64-v8a，R8，apksigner 校验通过）；`:app:assembleDebug` 成功产出 debug 签名包；
+- 单测：81 个安全剪贴板 JVM 单测 + `SecurityHardeningTest` + `DataHierarchyTest` + `StringEscapeTest` 全部通过；
 - 模拟器功能实测：通道 A/B、立即清空、旧明文迁移清库、隐私历史搜索、加密备份导出/导入；
 - 红队：零权限流氓 App 10 项攻击，私有库/IPC/Provider/日志/外部目录/伪造入口均被拦截；安全模式复制后剪贴板读空；
 - 词库/插件回归：见上文第二节、第三节；

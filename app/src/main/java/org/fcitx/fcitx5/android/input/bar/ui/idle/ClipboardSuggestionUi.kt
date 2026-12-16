@@ -47,22 +47,34 @@ class ClipboardSuggestionUi(override val ctx: Context, private val theme: Theme)
     }
 
     private val layout = constraintLayout {
-        val spacing = dp(4)
-        add(icon, lParams(dp(20), dp(20)) {
-            startOfParent(spacing)
+        val hPad = dp(12)
+        val spacing = dp(6)
+        add(icon, lParams(dp(16), dp(16)) {
+            startOfParent(hPad)
             before(text)
             centerVertically()
         })
         add(text, lParams(wrapContent, wrapContent) {
             after(icon, spacing)
-            endOfParent(spacing)
+            endOfParent(hPad)
             centerVertically()
         })
     }
 
     val suggestionView = CustomGestureView(ctx).apply {
         add(layout, lParams(wrapContent, matchParent))
-        background = rippleDrawable(theme.keyPressHighlightColor)
+        val pillRadius = dp(999f)
+        background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(theme.keyPressHighlightColor),
+            android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = pillRadius
+                setColor(theme.altKeyBackgroundColor)
+            },
+            android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = pillRadius
+                setColor(android.graphics.Color.WHITE)
+            }
+        )
     }
 
     override val root = constraintLayout {

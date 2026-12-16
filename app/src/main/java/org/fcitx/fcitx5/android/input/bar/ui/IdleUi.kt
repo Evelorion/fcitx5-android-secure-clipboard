@@ -67,11 +67,12 @@ class IdleUi(
     private val menuButtonRotation
         get() = when {
             inPrivate -> 0f
-            currentState == State.Toolbar -> 90f * translateDirection
+            currentState == State.Toolbar -> 0f
             else -> -90f * translateDirection
         }
 
-    val menuButton = ToolButton(ctx, R.drawable.ic_baseline_expand_more_24, theme).apply {
+    val menuButton = ToolButton(ctx, R.drawable.ic_gboard_grid_24, theme).apply {
+        setTonalPillBackground(theme.altKeyBackgroundColor, theme.keyPressHighlightColor)
         iconRotation = menuButtonRotation
     }
 
@@ -146,7 +147,7 @@ class IdleUi(
     private fun updateMenuButtonIcon() {
         menuButton.setIcon(
             if (inPrivate) R.drawable.ic_view_private
-            else R.drawable.ic_baseline_expand_more_24
+            else R.drawable.ic_gboard_grid_24
         )
     }
 

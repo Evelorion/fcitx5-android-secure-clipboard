@@ -185,8 +185,9 @@ sealed class ConfigDescriptor<T, U> : Parcelable {
             PinyinCustomPhrase,
             RimeUserDataDir,
 
-            // manually added on Android side for TableManager
-            AndroidTable
+            // manually added on Android side for TableManager / Rime Wanxiang grammar
+            AndroidTable,
+            AndroidWanxiang
         }
 
         override val ty: ConfigType<ConfigType.TyExternal>
@@ -326,6 +327,7 @@ sealed class ConfigDescriptor<T, U> : Parcelable {
                                 "CustomPhrase" -> ConfigExternal.ETy.PinyinCustomPhrase
                                 "UserDataDir" -> ConfigExternal.ETy.RimeUserDataDir
                                 "AndroidTable" -> ConfigExternal.ETy.AndroidTable
+                                "AndroidWanxiang" -> ConfigExternal.ETy.AndroidWanxiang
                                 else -> null
                             }
                         )
