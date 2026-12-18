@@ -628,4 +628,5 @@
     <string name="ai_backup_export_failed">导出 AI 记忆备份失败</string>
     <string name="ai_backup_import_done">AI 加密记忆已成功恢复并无损合并</string>
     <string name="ai_backup_import_failed">口令错误或备份文件已损坏</string>
+    <string name="ai_dismiss_predictions">关闭联想返回工具栏</string>
 </resources>

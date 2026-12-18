@@ -628,4 +628,5 @@
     <string name="ai_backup_export_failed">Failed to export AI memory backup</string>
     <string name="ai_backup_import_done">Encrypted AI memory restored &amp; merged</string>
     <string name="ai_backup_import_failed">Incorrect password or invalid .fcai backup file</string>
+    <string name="ai_dismiss_predictions">Close suggestions</string>
 </resources>

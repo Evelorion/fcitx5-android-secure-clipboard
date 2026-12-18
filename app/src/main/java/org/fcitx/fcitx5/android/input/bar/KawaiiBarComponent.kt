@@ -372,6 +372,19 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
 
     private val candidateUi by lazy {
         CandidateUi(context, theme, horizontalCandidate.view).apply {
+            toolbarButton.setOnClickListener {
+                horizontalCandidate.dismissPredictions()
+                isToolbarManuallyToggled = !expandToolbarByDefault
+                idleUi.updateState(IdleUi.State.Toolbar, fromUser = true)
+            }
+            closePredictionButton.apply {
+                setOnClickListener {
+                    horizontalCandidate.dismissPredictions()
+                }
+                swipeEnabled = true
+                swipeThresholdY = dp(HEIGHT.toFloat())
+                onGestureListener = swipeDownExpandCallback
+            }
             expandButton.apply {
                 swipeEnabled = true
                 swipeThresholdY = dp(HEIGHT.toFloat())
@@ -516,10 +529,12 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
         ) {
             return
         }
+        candidateUi.setPredictionModeUi(false)
         barStateMachine.push(CandidatesUpdated, CandidateEmpty to data.candidates.isEmpty())
     }
 
     fun notifyPredictionCandidatesChanged(hasPredictions: Boolean) {
+        candidateUi.setPredictionModeUi(hasPredictions)
         barStateMachine.push(CandidatesUpdated, CandidateEmpty to !hasPredictions)
     }
 
