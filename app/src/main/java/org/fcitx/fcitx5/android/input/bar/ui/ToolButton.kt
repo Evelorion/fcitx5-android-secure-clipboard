@@ -33,7 +33,7 @@ class ToolButton(context: Context) : CustomGestureView(context) {
     private val image = imageView {
         isClickable = false
         isFocusable = false
-        padding = dp(10)
+        padding = dp(9)
         scaleType = ImageView.ScaleType.CENTER_INSIDE
     }
 

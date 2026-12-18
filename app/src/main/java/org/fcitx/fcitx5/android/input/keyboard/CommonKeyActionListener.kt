@@ -9,6 +9,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.core.FcitxAPI
+import org.fcitx.fcitx5.android.core.FcitxKeyMapping
+import org.fcitx.fcitx5.android.core.KeyStates
 import org.fcitx.fcitx5.android.daemon.launchOnReady
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.input.broadcast.PreeditEmptyStateComponent
@@ -70,10 +72,10 @@ class CommonKeyActionListener :
     // there should be a new fcitx API for this
     private suspend fun FcitxAPI.commitAndReset() {
         if (inputMethodEntryCached.languageCode.startsWith("zh")) {
-            // Chinese: select 1st candidate, except prediction candidates
+            // Chinese: select 1st (or AI-promoted top) candidate, except prediction candidates
             if (clientPreeditCached.isNotEmpty() || inputPanelCached.preedit.isNotEmpty()) {
                 // preedit not empty, maybe there are candidates to select ...
-                select(0)
+                select(horizontalCandidate.topPromotedNativeIndex.coerceAtLeast(0))
             }
         } else {
             // Other languages: commit preedit as-is
@@ -92,12 +94,32 @@ class CommonKeyActionListener :
 
     val listener by lazy {
         KeyActionListener { action, _ ->
+            if (horizontalCandidate.isPredictionMode) {
+                if (action is FcitxKeyAction) {
+                    horizontalCandidate.prepareForIncomingKeystroke()
+                } else {
+                    horizontalCandidate.dismissPredictions()
+                }
+            }
             when (action) {
                 is FcitxKeyAction -> service.postFcitxJob {
                     sendKey(action.act, action.states.states, action.code)
                 }
-                is SymAction -> service.postFcitxJob {
-                    sendKey(action.sym, action.states)
+                is SymAction -> {
+                    if (!preeditState.isEmpty &&
+                        action.sym.sym == FcitxKeyMapping.FcitxKey_space &&
+                        action.states == KeyStates.Virtual &&
+                        horizontalCandidate.topPromotedNativeIndex > 0
+                    ) {
+                        val targetIdx = horizontalCandidate.topPromotedNativeIndex
+                        service.postFcitxJob {
+                            select(targetIdx)
+                        }
+                    } else {
+                        service.postFcitxJob {
+                            sendKey(action.sym, action.states)
+                        }
+                    }
                 }
                 is CommitAction -> service.postFcitxJob {
                     commitAndReset()

@@ -8,6 +8,8 @@ package org.fcitx.fcitx5.android.input.candidates.horizontal
 import android.content.res.Configuration
 import android.graphics.drawable.ShapeDrawable
 import android.graphics.drawable.shapes.RectShape
+import android.os.SystemClock
+import android.view.inputmethod.EditorInfo
 import androidx.core.view.updateLayoutParams
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.flexbox.FlexboxLayoutManager
@@ -15,14 +17,20 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import org.fcitx.fcitx5.android.R
+import org.fcitx.fcitx5.android.core.CapabilityFlags
+import org.fcitx.fcitx5.android.core.CandidateWord
 import org.fcitx.fcitx5.android.core.FcitxEvent
 import org.fcitx.fcitx5.android.daemon.launchOnReady
+import org.fcitx.fcitx5.android.data.InputFeedbacks
+import org.fcitx.fcitx5.android.data.ai.RerankResult
+import org.fcitx.fcitx5.android.data.ai.SmartLearningEngine
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import org.fcitx.fcitx5.android.input.bar.ExpandButtonStateMachine.BooleanKey.ExpandedCandidatesEmpty
 import org.fcitx.fcitx5.android.input.bar.ExpandButtonStateMachine.TransitionEvent.ExpandedCandidatesUpdated
 import org.fcitx.fcitx5.android.input.bar.KawaiiBarComponent
 import org.fcitx.fcitx5.android.input.broadcast.InputBroadcastReceiver
+import org.fcitx.fcitx5.android.input.broadcast.PreeditEmptyStateComponent
 import org.fcitx.fcitx5.android.input.candidates.CandidateViewHolder
 import org.fcitx.fcitx5.android.input.candidates.expanded.decoration.FlexboxVerticalDecoration
 import org.fcitx.fcitx5.android.input.candidates.horizontal.HorizontalCandidateMode.AlwaysFillWidth
@@ -31,8 +39,12 @@ import org.fcitx.fcitx5.android.input.candidates.horizontal.HorizontalCandidateM
 import org.fcitx.fcitx5.android.input.dependency.UniqueViewComponent
 import org.fcitx.fcitx5.android.input.dependency.context
 import org.fcitx.fcitx5.android.input.dependency.fcitx
+import org.fcitx.fcitx5.android.input.dependency.inputMethodService
 import org.fcitx.fcitx5.android.input.dependency.inputView
 import org.fcitx.fcitx5.android.input.dependency.theme
+import org.fcitx.fcitx5.android.input.keyboard.KeyboardWindow
+import org.fcitx.fcitx5.android.input.wm.InputWindow
+import org.fcitx.fcitx5.android.input.wm.InputWindowManager
 import org.mechdancer.dependency.manager.must
 import splitties.dimensions.dp
 import kotlin.math.max
@@ -43,8 +55,42 @@ class HorizontalCandidateComponent :
     private val context by manager.context()
     private val fcitx by manager.fcitx()
     private val theme by manager.theme()
+    private val service by manager.inputMethodService()
     private val inputView by manager.inputView()
     private val bar: KawaiiBarComponent by manager.must()
+    private val preeditState: PreeditEmptyStateComponent by manager.must()
+    private val windowManager: InputWindowManager by manager.must()
+
+    var isPredictionMode: Boolean = false
+        private set
+
+    var topPromotedNativeIndex: Int = 0
+        private set
+
+    private var hasRealRimeCandidates: Boolean = false
+    private var pendingPredictions: List<String> = emptyList()
+    private var pendingPredictionsAtMs: Long = 0L
+    private var latestRerankResult: RerankResult = RerankResult(emptyArray(), IntArray(0))
+
+    val hasActivePendingPredictions: Boolean
+        get() = pendingPredictions.isNotEmpty() &&
+            (SystemClock.uptimeMillis() - pendingPredictionsAtMs) <= PENDING_PREDICTION_TTL_MS
+
+    private val stalePredictionCleanupRunnable = Runnable {
+        if (isPredictionMode && preeditState.isEmpty && !hasRealRimeCandidates) {
+            dismissPredictions()
+        }
+    }
+
+    fun getRerankedSnapshot(): Array<CandidateWord> =
+        if (isPredictionMode) emptyArray() else latestRerankResult.words
+
+    fun mapDisplayIndexToNative(displayIdx: Int): Int =
+        if (!isPredictionMode && displayIdx in latestRerankResult.nativeIndices.indices) {
+            latestRerankResult.nativeIndices[displayIdx]
+        } else {
+            displayIdx
+        }
 
     private val fillStyle by AppPrefs.getInstance().keyboard.horizontalCandidateStyle
     private val maxSpanCountPref by lazy {
@@ -78,6 +124,14 @@ class HorizontalCandidateComponent :
     val expandedCandidateOffset = _expandedCandidateOffset.asSharedFlow()
 
     private fun refreshExpanded(childCount: Int) {
+        if (isPredictionMode) {
+            _expandedCandidateOffset.tryEmit(0)
+            bar.expandButtonStateMachine.push(
+                ExpandedCandidatesUpdated,
+                ExpandedCandidatesEmpty to true
+            )
+            return
+        }
         _expandedCandidateOffset.tryEmit(childCount)
         bar.expandButtonStateMachine.push(
             ExpandedCandidatesUpdated,
@@ -94,11 +148,40 @@ class HorizontalCandidateComponent :
                     flexGrow = layoutFlexGrow
                 }
                 holder.itemView.setOnClickListener {
-                    fcitx.launchOnReady { it.select(holder.idx) }
+                    if (this@HorizontalCandidateComponent.isPredictionMode) {
+                        val word = holder.candidate.text
+                        if (word.isNotEmpty()) {
+                            InputFeedbacks.hapticFeedback(holder.itemView)
+                            service.commitText(word)
+                            val chained = SmartLearningEngine.onTextCommittedAndPredict(
+                                committedRaw = word,
+                                preeditEmptyAfterCommit = true
+                            )
+                            if (chained.isNotEmpty()) {
+                                showPredictions(chained)
+                            } else {
+                                dismissPredictions()
+                            }
+                        } else {
+                            dismissPredictions()
+                        }
+                    } else {
+                        SmartLearningEngine.onCandidateExplicitlyTapped(
+                            displayPosition = holder.bindingAdapterPosition,
+                            chosenText = holder.candidate.text,
+                            displayedTopText = candidates.firstOrNull()?.text
+                        )
+                        fcitx.launchOnReady { it.select(holder.idx) }
+                    }
                 }
                 holder.itemView.setOnLongClickListener {
-                    inputView.showCandidateActionMenu(holder.idx, holder.candidate.text, holder.ui.root)
-                    true
+                    if (this@HorizontalCandidateComponent.isPredictionMode) {
+                        dismissPredictions()
+                        true
+                    } else {
+                        inputView.showCandidateActionMenu(holder.idx, holder.candidate.text, holder.ui.root)
+                        true
+                    }
                 }
             }
 
@@ -169,9 +252,151 @@ class HorizontalCandidateComponent :
         }
     }
 
+    override fun onStartInput(info: EditorInfo, capFlags: CapabilityFlags) {
+        dismissPredictions()
+    }
+
+    override fun onWindowAttached(window: InputWindow) {
+        if (window is InputWindow.ExtendedInputWindow<*>) {
+            dismissPredictions()
+        }
+    }
+
+    fun onTextCommitted(text: String) {
+        view.removeCallbacks(stalePredictionCleanupRunnable)
+        val preds = SmartLearningEngine.onTextCommittedAndPredict(
+            committedRaw = text,
+            preeditEmptyAfterCommit = true
+        )
+        if (preds.isNotEmpty()) {
+            pendingPredictions = preds
+            pendingPredictionsAtMs = SystemClock.uptimeMillis()
+            if (preeditState.isEmpty && !hasRealRimeCandidates) {
+                tryShowPendingPredictions()
+            } else {
+                view.post { tryShowPendingPredictions() }
+            }
+        } else {
+            pendingPredictions = emptyList()
+            pendingPredictionsAtMs = 0L
+            if (isPredictionMode) {
+                dismissPredictions()
+            }
+        }
+    }
+
+    private fun tryShowPendingPredictions() {
+        val preds = pendingPredictions
+        if (preds.isEmpty()) return
+        if (SystemClock.uptimeMillis() - pendingPredictionsAtMs > PENDING_PREDICTION_TTL_MS) {
+            pendingPredictions = emptyList()
+            pendingPredictionsAtMs = 0L
+            return
+        }
+        val kbdWindow = runCatching { windowManager.getEssentialWindow(KeyboardWindow) }.getOrNull()
+        val keyboardVisible = kbdWindow == null || windowManager.isAttached(kbdWindow)
+        if (!keyboardVisible) {
+            pendingPredictions = emptyList()
+            pendingPredictionsAtMs = 0L
+            return
+        }
+        // Do NOT clear pendingPredictions yet if Rime's post-commit empty CandidateListEvent or
+        // empty InputPanelEvent is still in flight; onCandidateUpdate / onPreeditEmptyStateUpdate
+        // will immediately invoke tryShowPendingPredictions() as soon as both clear!
+        if (!preeditState.isEmpty || hasRealRimeCandidates) {
+            return
+        }
+        pendingPredictions = emptyList()
+        pendingPredictionsAtMs = 0L
+        showPredictions(preds)
+    }
+
+    override fun onPreeditEmptyStateUpdate(empty: Boolean) {
+        if (empty && !hasRealRimeCandidates && pendingPredictions.isNotEmpty()) {
+            tryShowPendingPredictions()
+        }
+    }
+
+    fun showPredictions(words: List<String>) {
+        view.removeCallbacks(stalePredictionCleanupRunnable)
+        if (words.isEmpty()) {
+            dismissPredictions()
+            return
+        }
+        isPredictionMode = true
+        topPromotedNativeIndex = 0
+        latestRerankResult = RerankResult(emptyArray(), IntArray(0))
+        layoutMinWidth = 0
+        layoutFlexGrow = 0f
+        secondLayoutPassNeeded = false
+        secondLayoutPassDone = false
+        val pillCandidates = Array(words.size) { idx ->
+            CandidateWord(label = "", text = words[idx], comment = "", spaceBetweenComment = false)
+        }
+        adapter.updateCandidatesWithMapping(
+            data = pillCandidates,
+            total = -1,
+            nativeIndices = IntArray(pillCandidates.size) { it },
+            predictionMode = true
+        )
+        refreshExpanded(0)
+        bar.notifyPredictionCandidatesChanged(true)
+    }
+
+    /**
+     * Called on letter keystroke ([FcitxKeyAction]): avoids flashing `Candidate -> Idle -> Candidate`
+     * toolbar transition while Rime computes the first syllable's candidates on the background JNI thread,
+     * with a 45 ms safety fallback in case the keystroke produced neither candidates nor a commit.
+     */
+    fun prepareForIncomingKeystroke() {
+        pendingPredictions = emptyList()
+        pendingPredictionsAtMs = 0L
+        if (!isPredictionMode) return
+        view.removeCallbacks(stalePredictionCleanupRunnable)
+        view.postDelayed(stalePredictionCleanupRunnable, 45L)
+    }
+
+    fun dismissPredictions() {
+        view.removeCallbacks(stalePredictionCleanupRunnable)
+        pendingPredictions = emptyList()
+        pendingPredictionsAtMs = 0L
+        if (!isPredictionMode) return
+        isPredictionMode = false
+        topPromotedNativeIndex = 0
+        adapter.updateCandidates(emptyArray(), -1)
+        refreshExpanded(0)
+        bar.notifyPredictionCandidatesChanged(false)
+    }
+
     override fun onCandidateUpdate(data: FcitxEvent.CandidateListEvent.Data) {
-        val candidates = data.candidates
+        view.removeCallbacks(stalePredictionCleanupRunnable)
+        val rawCandidates = data.candidates
         val total = data.total
+        hasRealRimeCandidates = rawCandidates.isNotEmpty()
+        if (rawCandidates.isEmpty()) {
+            latestRerankResult = RerankResult(emptyArray(), IntArray(0))
+            topPromotedNativeIndex = 0
+            if (hasActivePendingPredictions) {
+                if (preeditState.isEmpty) {
+                    tryShowPendingPredictions()
+                } else {
+                    view.post { tryShowPendingPredictions() }
+                }
+                return
+            }
+            isPredictionMode = false
+            adapter.updateCandidates(rawCandidates, total)
+            refreshExpanded(0)
+            return
+        }
+
+        pendingPredictions = emptyList()
+        pendingPredictionsAtMs = 0L
+        isPredictionMode = false
+        val reranked = SmartLearningEngine.rerankCandidates(rawCandidates)
+        latestRerankResult = reranked
+        topPromotedNativeIndex = reranked.topNativeIndex
+        val candidates = reranked.words
         val maxSpanCount = maxSpanCountPref.getValue()
         when (fillStyle) {
             NeverFillWidth -> {
@@ -192,10 +417,15 @@ class HorizontalCandidateComponent :
                 secondLayoutPassNeeded = false
             }
         }
-        adapter.updateCandidates(candidates, total)
-        // not sure why empty candidates won't trigger `FlexboxLayoutManager#onLayoutCompleted()`
-        if (candidates.isEmpty()) {
-            refreshExpanded(0)
-        }
+        adapter.updateCandidatesWithMapping(
+            data = candidates,
+            total = total,
+            nativeIndices = reranked.nativeIndices,
+            predictionMode = false
+        )
+    }
+
+    companion object {
+        private const val PENDING_PREDICTION_TTL_MS = 450L
     }
 }

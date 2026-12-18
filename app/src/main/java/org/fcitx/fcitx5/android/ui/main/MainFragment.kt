@@ -90,6 +90,11 @@ class MainFragment : PaddingPreferenceFragment() {
             }
             addCategory("Android") {
                 addDestinationPreference(
+                    R.string.ai_smart_center,
+                    R.drawable.ic_ai_sparkle_24,
+                    SettingsRoute.AiSmart
+                )
+                addDestinationPreference(
                     R.string.theme,
                     R.drawable.ic_baseline_palette_24,
                     SettingsRoute.Theme

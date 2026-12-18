@@ -29,19 +29,40 @@ open class HorizontalCandidateViewAdapter(val theme: Theme) :
     var candidates: Array<CandidateWord> = arrayOf()
         private set
 
+    var mappedIndices: IntArray = IntArray(0)
+        private set
+
+    var isPredictionMode: Boolean = false
+        private set
+
     var total = -1
         private set
 
     @SuppressLint("NotifyDataSetChanged")
     fun updateCandidates(data: Array<CandidateWord>, total: Int) {
+        updateCandidatesWithMapping(data, total, IntArray(data.size) { it }, predictionMode = false)
+    }
+
+    @SuppressLint("NotifyDataSetChanged")
+    fun updateCandidatesWithMapping(
+        data: Array<CandidateWord>,
+        total: Int,
+        nativeIndices: IntArray,
+        predictionMode: Boolean = false
+    ) {
         this.candidates = data
         this.total = total
+        this.mappedIndices = nativeIndices
+        this.isPredictionMode = predictionMode
         notifyDataSetChanged()
     }
 
     override fun getItemCount() = candidates.size
 
-    override fun getItemId(position: Int) = candidates.getOrNull(position).hashCode().toLong()
+    override fun getItemId(position: Int): Long {
+        val wordHash = candidates.getOrNull(position).hashCode().toLong()
+        return if (isPredictionMode) (wordHash xor 0x50524544L) + position else wordHash
+    }
 
     @CallSuper
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): CandidateViewHolder {
@@ -56,7 +77,14 @@ open class HorizontalCandidateViewAdapter(val theme: Theme) :
 
     @CallSuper
     override fun onBindViewHolder(holder: CandidateViewHolder, position: Int) {
-        holder.update(position, candidates[position], isHighlighted = (position == 0))
+        val nativeIdx = if (position in mappedIndices.indices) mappedIndices[position] else position
+        holder.update(
+            newIndex = nativeIdx,
+            newCandidate = candidates[position],
+            isHighlighted = (!isPredictionMode && position == 0),
+            isPrediction = isPredictionMode,
+            isPrimaryPrediction = (isPredictionMode && position == 0)
+        )
     }
 
     @CallSuper

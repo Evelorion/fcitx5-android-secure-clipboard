@@ -16,17 +16,31 @@ class CandidateViewHolder(val ui: CandidateItemUi) : RecyclerView.ViewHolder(ui.
         private set
 
     private var highlighted = false
+    private var prediction = false
+    private var primaryPrediction = false
 
-    fun update(newIndex: Int, newCandidate: CandidateWord, isHighlighted: Boolean = false) {
+    fun update(
+        newIndex: Int,
+        newCandidate: CandidateWord,
+        isHighlighted: Boolean = false,
+        isPrediction: Boolean = false,
+        isPrimaryPrediction: Boolean = false
+    ) {
         idx = newIndex
-        if (candidate != newCandidate || highlighted != isHighlighted) {
+        if (candidate != newCandidate ||
+            highlighted != isHighlighted ||
+            prediction != isPrediction ||
+            primaryPrediction != isPrimaryPrediction
+        ) {
             candidate = newCandidate
             highlighted = isHighlighted
-            ui.updateCandidate(newCandidate, isHighlighted)
+            prediction = isPrediction
+            primaryPrediction = isPrimaryPrediction
+            ui.updateCandidate(newCandidate, isHighlighted, isPrediction, isPrimaryPrediction)
         }
     }
 
     fun clear() {
-        update(-1, CandidateWord.Empty, false)
+        update(-1, CandidateWord.Empty, false, false, false)
     }
 }

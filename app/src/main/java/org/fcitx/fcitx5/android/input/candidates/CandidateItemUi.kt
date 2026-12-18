@@ -46,7 +46,12 @@ class CandidateItemUi(override val ctx: Context, val theme: Theme) : Ui {
         })
     }
 
-    fun updateCandidate(candidate: CandidateWord, highlighted: Boolean = false) {
+    fun updateCandidate(
+        candidate: CandidateWord,
+        highlighted: Boolean = false,
+        isPrediction: Boolean = false,
+        isPrimaryPrediction: Boolean = false
+    ) {
         val fg = if (highlighted) theme.genericActiveForegroundColor else theme.candidateTextColor
         val altFg = theme.candidateCommentColor
         text.setTypeface(
@@ -56,8 +61,8 @@ class CandidateItemUi(override val ctx: Context, val theme: Theme) : Ui {
         val hInset = ctx.resources.displayMetrics.density.let { (4 * it).toInt() }
         val vInset = ctx.resources.displayMetrics.density.let { (5 * it).toInt() }
         val pillRadius = ctx.resources.displayMetrics.density * 18f
-        root.background = if (highlighted) {
-            android.graphics.drawable.RippleDrawable(
+        root.background = when {
+            highlighted -> android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(theme.keyPressHighlightColor),
                 org.fcitx.fcitx5.android.input.keyboard.insetRadiusDrawable(
                     hInset, vInset, pillRadius, theme.genericActiveBackgroundColor
@@ -66,8 +71,27 @@ class CandidateItemUi(override val ctx: Context, val theme: Theme) : Ui {
                     hInset, vInset, pillRadius, android.graphics.Color.WHITE
                 )
             )
-        } else {
-            android.graphics.drawable.RippleDrawable(
+            isPrediction -> {
+                val chipFill = if (isPrimaryPrediction) {
+                    androidx.core.graphics.ColorUtils.setAlphaComponent(
+                        theme.genericActiveBackgroundColor, 44
+                    )
+                } else {
+                    androidx.core.graphics.ColorUtils.setAlphaComponent(
+                        theme.candidateTextColor, 20
+                    )
+                }
+                android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(theme.keyPressHighlightColor),
+                    org.fcitx.fcitx5.android.input.keyboard.insetRadiusDrawable(
+                        hInset, vInset, pillRadius, chipFill
+                    ),
+                    org.fcitx.fcitx5.android.input.keyboard.insetRadiusDrawable(
+                        hInset, vInset, pillRadius, android.graphics.Color.WHITE
+                    )
+                )
+            }
+            else -> android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(theme.keyPressHighlightColor),
                 null,
                 org.fcitx.fcitx5.android.input.keyboard.insetRadiusDrawable(
@@ -76,6 +100,11 @@ class CandidateItemUi(override val ctx: Context, val theme: Theme) : Ui {
             )
         }
         text.text = buildSpannedString {
+            if (isPrimaryPrediction) {
+                color(theme.genericActiveBackgroundColor) {
+                    append("✦ ")
+                }
+            }
             color(fg) {
                 append(candidate.text)
             }

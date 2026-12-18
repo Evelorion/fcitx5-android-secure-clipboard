@@ -21,6 +21,7 @@ import org.fcitx.fcitx5.android.core.CapabilityFlags
 import org.fcitx.fcitx5.android.core.FcitxEvent
 import org.fcitx.fcitx5.android.daemon.FcitxConnection
 import org.fcitx.fcitx5.android.daemon.launchOnReady
+import org.fcitx.fcitx5.android.data.ai.SmartLearningEngine
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceProvider
 import org.fcitx.fcitx5.android.data.theme.Theme
@@ -351,14 +352,19 @@ class InputView(
 
     override fun handleFcitxEvent(it: FcitxEvent<*>) {
         when (it) {
+            is FcitxEvent.CommitStringEvent -> {
+                horizontalCandidate.onTextCommitted(it.data.text)
+            }
             is FcitxEvent.CandidateListEvent -> {
                 broadcaster.onCandidateUpdate(it.data)
             }
             is FcitxEvent.ClientPreeditEvent -> {
+                SmartLearningEngine.onPreeditChanged(it.data.toString())
                 preeditEmptyState.updatePreeditEmptyState(clientPreedit = it.data)
                 broadcaster.onClientPreeditUpdate(it.data)
             }
             is FcitxEvent.InputPanelEvent -> {
+                SmartLearningEngine.onPreeditChanged(it.data.preedit.toString())
                 preeditEmptyState.updatePreeditEmptyState(preedit = it.data.preedit)
                 broadcaster.onInputPanelUpdate(it.data)
             }
@@ -375,6 +381,10 @@ class InputView(
 
     fun updateSelection(start: Int, end: Int) {
         broadcaster.onSelectionUpdate(start, end)
+    }
+
+    fun dismissAiPredictions() {
+        horizontalCandidate.dismissPredictions()
     }
 
     @RequiresApi(Build.VERSION_CODES.R)

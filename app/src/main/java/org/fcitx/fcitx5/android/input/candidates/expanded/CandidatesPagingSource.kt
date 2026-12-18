@@ -10,7 +10,12 @@ import org.fcitx.fcitx5.android.core.CandidateWord
 import org.fcitx.fcitx5.android.daemon.FcitxConnection
 import timber.log.Timber
 
-class CandidatesPagingSource(val fcitx: FcitxConnection, val total: Int, val offset: Int) :
+class CandidatesPagingSource(
+    val fcitx: FcitxConnection,
+    val total: Int,
+    val offset: Int,
+    private val rerankedPrefix: Array<CandidateWord> = emptyArray()
+) :
     PagingSource<Int, CandidateWord>() {
 
     override suspend fun load(params: LoadParams<Int>): LoadResult<Int, CandidateWord> {
@@ -20,6 +25,16 @@ class CandidatesPagingSource(val fcitx: FcitxConnection, val total: Int, val off
         Timber.d("getCandidates(offset=$startIndex, limit=$pageSize)")
         val candidates = fcitx.runOnReady {
             getCandidates(startIndex, pageSize)
+        }
+        if (rerankedPrefix.isNotEmpty() && startIndex < rerankedPrefix.size) {
+            for (i in candidates.indices) {
+                val displayIdx = startIndex + i
+                if (displayIdx < rerankedPrefix.size) {
+                    candidates[i] = rerankedPrefix[displayIdx]
+                } else {
+                    break
+                }
+            }
         }
         val prevKey = if (startIndex >= pageSize) startIndex - pageSize else null
         val nextKey = if (total > 0) {

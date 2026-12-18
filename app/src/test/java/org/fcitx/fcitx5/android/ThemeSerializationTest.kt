@@ -98,7 +98,47 @@ class ThemeSerializationTest {
             }
         """.trimIndent()
         val (decoded, migrated) = raw.toCustomTheme()
-        Assert.assertEquals("Migration shouldn't happen", false, migrated)
+        Assert.assertEquals("Migration from 2.0 to 2.1 should happen", true, migrated)
+        Assert.assertEquals("Round trip", decoded, decoded.toJson().toCustomTheme().first)
+    }
+
+    @Test
+    fun version2_1() {
+        val raw = """
+            {
+               "name":"",
+               "backgroundImage":{
+                  "croppedFilePath":"",
+                  "srcFilePath":"",
+                  "cropRect": null
+               },
+               "backgroundColor":-13816531,
+               "barColor":1275068416,
+               "keyboardColor":0,
+               "keyBackgroundColor":1275068415,
+               "keyTextColor":-1,
+               "altKeyBackgroundColor":218103807,
+               "altKeyTextColor":-905969665,
+               "accentKeyBackgroundColor":-10577930,
+               "accentKeyTextColor":-1,
+               "keyPressHighlightColor":520093696,
+               "keyShadowColor":0,
+               "popupBackgroundColor":-13158601,
+               "popupTextColor":-1,
+               "spaceBarColor":1275068415,
+               "dividerColor":536870911,
+               "clipboardEntryColor":855638015,
+               "genericActiveBackgroundColor":-10577930,
+               "genericActiveForegroundColor":-1,
+               "candidateTextColor":-1,
+               "candidateLabelColor":-1,
+               "candidateCommentColor":-905969665,
+               "isDark":true,
+               "version":"2.1"
+            }
+        """.trimIndent()
+        val (decoded, migrated) = raw.toCustomTheme()
+        Assert.assertEquals("Migration shouldn't happen on current 2.1", false, migrated)
         Assert.assertEquals("Round trip", decoded, decoded.toJson().toCustomTheme().first)
     }
 }

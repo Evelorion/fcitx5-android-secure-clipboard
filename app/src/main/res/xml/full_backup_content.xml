@@ -31,4 +31,11 @@
         <exclude
             domain="database"
             path="clbdb-shm" />
+        <!-- Hardware-encrypted personal AI memory vault: bound to device Keystore, never backed up. -->
+        <exclude
+            domain="file"
+            path="ai_memory.enc" />
+        <exclude
+            domain="file"
+            path="ai_memory.enc.tmp" />
 </full-backup-content>

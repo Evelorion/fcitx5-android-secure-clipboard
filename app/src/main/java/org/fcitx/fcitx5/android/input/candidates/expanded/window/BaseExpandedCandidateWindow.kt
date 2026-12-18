@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.core.CandidateAction
 import org.fcitx.fcitx5.android.core.FcitxEvent
 import org.fcitx.fcitx5.android.daemon.launchOnReady
+import org.fcitx.fcitx5.android.data.ai.SmartLearningEngine
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.input.bar.ExpandButtonStateMachine.BooleanKey.ExpandedCandidatesEmpty
 import org.fcitx.fcitx5.android.input.bar.ExpandButtonStateMachine.TransitionEvent.ExpandedCandidatesAttached
@@ -142,7 +143,8 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>> :
                 CandidatesPagingSource(
                     fcitx,
                     total = horizontalCandidate.adapter.total,
-                    offset = adapter.offset
+                    offset = adapter.offset,
+                    rerankedPrefix = horizontalCandidate.getRerankedSnapshot()
                 )
             }
         )
@@ -160,6 +162,7 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>> :
             it.keyActionListener = keyActionListener
         }
         updateTabs(fcitx.runImmediately { inputPanelCached.tabs })
+        adapter.nativeIndexMapper = horizontalCandidate::mapDisplayIndexToNative
         offsetJob = service.lifecycleScope.launch {
             horizontalCandidate.expandedCandidateOffset.collect {
                 if (it <= 0) {
@@ -179,6 +182,11 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>> :
 
     fun bindCandidateUiViewHolder(holder: CandidateViewHolder) {
         holder.itemView.setOnClickListener {
+            SmartLearningEngine.onCandidateExplicitlyTapped(
+                displayPosition = 1,
+                chosenText = holder.candidate.text,
+                displayedTopText = horizontalCandidate.adapter.candidates.firstOrNull()?.text
+            )
             fcitx.launchOnReady { it.select(holder.idx) }
         }
         holder.itemView.setOnLongClickListener {
@@ -199,6 +207,7 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>> :
         )
         candidatesSubmitJob?.cancel()
         offsetJob?.cancel()
+        adapter.nativeIndexMapper = null
         candidateLayout.embeddedKeyboard.keyActionListener = null
     }
 

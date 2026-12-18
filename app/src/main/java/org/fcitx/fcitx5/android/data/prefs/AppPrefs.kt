@@ -434,6 +434,51 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         ) { secureClipboardEnabled.getValue() }
     }
 
+    inner class Ai : ManagedPreferenceCategory(R.string.ai_smart_center, sharedPreferences) {
+        val aiEnabled = switch(
+            R.string.ai_master_enable,
+            "ai_smart_enabled",
+            true,
+            R.string.ai_master_enable_summary
+        )
+        val aiIncognitoPaused = switch(
+            R.string.ai_incognito_pause,
+            "ai_incognito_paused",
+            false,
+            R.string.ai_incognito_pause_summary
+        ) { aiEnabled.getValue() }
+        val aiAppContextRerank = switch(
+            R.string.ai_app_context_rerank,
+            "ai_app_context_rerank",
+            true,
+            R.string.ai_app_context_rerank_summary
+        ) { aiEnabled.getValue() }
+        val aiNextWordPrediction = switch(
+            R.string.ai_next_word_prediction,
+            "ai_next_word_prediction",
+            true,
+            R.string.ai_next_word_prediction_summary
+        ) { aiEnabled.getValue() }
+        val aiTypoAdaptive = switch(
+            R.string.ai_typo_adaptive,
+            "ai_typo_adaptive",
+            true,
+            R.string.ai_typo_adaptive_summary
+        ) { aiEnabled.getValue() }
+        val aiToolbarButton = switch(
+            R.string.ai_toolbar_button,
+            "ai_toolbar_button",
+            true,
+            R.string.ai_toolbar_button_summary
+        )
+        val aiCustomLlmEnabled = switch(
+            R.string.ai_byok_enable,
+            "ai_custom_llm_enabled",
+            false,
+            R.string.ai_byok_enable_summary
+        )
+    }
+
     inner class Symbols : ManagedPreferenceCategory(R.string.emoji_and_symbols, sharedPreferences) {
         val hideUnsupportedEmojis = switch(
             R.string.hide_unsupported_emojis,
@@ -467,6 +512,7 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
     val candidates = Candidates().register()
     val clipboard = Clipboard().register()
     val security = Security().register()
+    val ai = Ai().register()
     val symbols = Symbols().register()
     val advanced = Advanced().register()
 
@@ -497,7 +543,8 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
                 keyboard,
                 candidates,
                 clipboard,
-                security
+                security,
+                ai
             ).forEach { category ->
                 category.managedPreferences.forEach {
                     it.value.putValueTo(this@edit)

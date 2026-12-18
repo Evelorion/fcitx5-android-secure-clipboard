@@ -58,6 +58,7 @@ import org.fcitx.fcitx5.android.core.SubtypeManager
 import org.fcitx.fcitx5.android.daemon.FcitxConnection
 import org.fcitx.fcitx5.android.daemon.FcitxDaemon
 import org.fcitx.fcitx5.android.data.InputFeedbacks
+import org.fcitx.fcitx5.android.data.ai.SmartLearningEngine
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceProvider
@@ -96,6 +97,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     private var lastMetaState: Int = 0
 
     private lateinit var pkgNameCache: PackageNameCache
+    private var currentClientPackageName: String = ""
 
     private lateinit var decorView: View
     private lateinit var contentView: FrameLayout
@@ -643,6 +645,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        inputView?.dismissAiPredictions()
         // request to show floating CandidatesView when pressing physical keyboard
         if (inputDeviceMgr.evaluateOnKeyDown(event, this)) {
             postFcitxJob {
@@ -676,6 +679,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     override fun onBindInput() {
         val uid = currentInputBinding.uid
         val pkgName = pkgNameCache.forUid(uid)
+        currentClientPackageName = pkgName.orEmpty()
         Timber.d("onBindInput: uid=$uid pkg=$pkgName")
         postFcitxJob {
             // ensure InputContext has been created before focusing it
@@ -757,6 +761,18 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         Timber.d("onStartInputView: restarting=$restarting")
+        val isSensitive = SmartLearningEngine.isSensitiveEditor(info, capabilityFlags)
+        val precedingSample = if (!isSensitive) {
+            runCatching { currentInputConnection?.getTextBeforeCursor(28, 0) }.getOrNull()
+        } else {
+            null
+        }
+        SmartLearningEngine.onStartEditorSession(
+            packageName = currentClientPackageName.ifEmpty { info.packageName.orEmpty() },
+            info = info,
+            capFlags = capabilityFlags,
+            precedingTextSample = precedingSample
+        )
         postFcitxJob {
             focus(true)
         }
@@ -878,6 +894,11 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         if (newSelStart != newSelEnd) return
         // do reset if composing is empty && input panel is not empty
         if (composing.isEmpty()) {
+            if (!SmartLearningEngine.isCurrentSessionSensitive) {
+                val sample = runCatching { currentInputConnection?.getTextBeforeCursor(28, 0) }.getOrNull()
+                SmartLearningEngine.refreshPrecedingCursorContext(sample)
+            }
+            inputView?.dismissAiPredictions()
             postFcitxJob {
                 if (!isEmpty()) {
                     Timber.d("handleCursorUpdate: reset")

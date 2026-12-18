@@ -56,6 +56,7 @@ import org.fcitx.fcitx5.android.input.candidates.expanded.ExpandedCandidateStyle
 import org.fcitx.fcitx5.android.input.candidates.expanded.window.FlexboxExpandedCandidateWindow
 import org.fcitx.fcitx5.android.input.candidates.expanded.window.GridExpandedCandidateWindow
 import org.fcitx.fcitx5.android.input.candidates.horizontal.HorizontalCandidateComponent
+import org.fcitx.fcitx5.android.input.ai.AiAssistantWindow
 import org.fcitx.fcitx5.android.input.clipboard.ClipboardWindow
 import org.fcitx.fcitx5.android.input.dependency.UniqueViewComponent
 import org.fcitx.fcitx5.android.input.dependency.context
@@ -112,6 +113,7 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     private val toolbarNumRowOnPassword by prefs.keyboard.toolbarNumRowOnPassword
     private val showVoiceInputButton by prefs.keyboard.showVoiceInputButton
     private val preferredVoiceInput by prefs.keyboard.preferredVoiceInput
+    private val showAiToolbarButton = prefs.ai.aiToolbarButton
 
     private val selectedTextCaptureController by lazy {
         SelectedTextCaptureController(service)
@@ -316,6 +318,9 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
                         org.fcitx.fcitx5.android.input.keyboard.KeyActionListener.Source.Keyboard
                     )
                 }
+                aiButton.setOnClickListener {
+                    windowManager.attachWindow(AiAssistantWindow())
+                }
                 undoButton.setOnClickListener {
                     service.sendCombinationKeyEvents(KeyEvent.KEYCODE_Z, ctrl = true)
                 }
@@ -484,6 +489,12 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
         shieldAllowedByEditor = SelectedTextPolicy.evaluate(info).allowed
         hasTextSelection = info.initialSelStart >= 0 && info.initialSelEnd >= 0 &&
                 info.initialSelStart != info.initialSelEnd
+        idleUi.buttonsUi.aiButton.visibility =
+            if (showAiToolbarButton.getValue() && !capFlags.has(CapabilityFlag.PasswordOrSensitive)) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
         updateShieldButton()
         evalIdleUiState()
     }
@@ -500,7 +511,16 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     }
 
     override fun onCandidateUpdate(data: CandidateListEvent.Data) {
+        if (data.candidates.isEmpty() &&
+            (horizontalCandidate.isPredictionMode || horizontalCandidate.hasActivePendingPredictions)
+        ) {
+            return
+        }
         barStateMachine.push(CandidatesUpdated, CandidateEmpty to data.candidates.isEmpty())
+    }
+
+    fun notifyPredictionCandidatesChanged(hasPredictions: Boolean) {
+        barStateMachine.push(CandidatesUpdated, CandidateEmpty to !hasPredictions)
     }
 
     override fun onWindowAttached(window: InputWindow) {

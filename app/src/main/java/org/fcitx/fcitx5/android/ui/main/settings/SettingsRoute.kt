@@ -34,6 +34,7 @@ import org.fcitx.fcitx5.android.ui.main.settings.global.GlobalConfigFragment
 import org.fcitx.fcitx5.android.ui.main.settings.im.InputMethodConfigFragment
 import org.fcitx.fcitx5.android.ui.main.settings.im.InputMethodListFragment
 import org.fcitx.fcitx5.android.ui.main.settings.rime.WanxiangSettingsFragment
+import org.fcitx.fcitx5.android.ui.main.settings.ai.AiSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.security.SecureClipboardSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.theme.ThemeFragment
 import org.fcitx.fcitx5.android.utils.config.ConfigDescriptor
@@ -84,6 +85,9 @@ sealed class SettingsRoute : Parcelable {
 
     @Serializable
     data object Security : SettingsRoute()
+
+    @Serializable
+    data object AiSmart : SettingsRoute()
 
     @Serializable
     data object Symbol : SettingsRoute()
@@ -229,6 +233,9 @@ sealed class SettingsRoute : Parcelable {
             }
             fragment<SecureClipboardSettingsFragment, Security> {
                 label = ctx.getString(R.string.security_and_privacy)
+            }
+            fragment<AiSettingsFragment, AiSmart> {
+                label = ctx.getString(R.string.ai_smart_center)
             }
             fragment<SymbolSettingsFragment, Symbol> {
                 label = ctx.getString(R.string.emoji_and_symbols)
