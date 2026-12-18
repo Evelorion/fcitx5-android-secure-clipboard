@@ -5,8 +5,8 @@
 
 - 上游基线：eb5b50216e70484a009933d9519db76005f1faf3（master）
 - 许可证：LGPL-2.1-or-later（与上游一致）
-- 当前版本：**1.6**（更新日志见 [CHANGELOG.md](CHANGELOG.md)）
-- 构建产物：Release 中提供 **release 签名发行包**（arm64-v8a，R8 压缩，内置 Rime + 雾凇拼音）与 **debug 签名测试包**；均为本机自签，签名密钥不随仓库分发。
+- 当前版本：**1.7**（更新日志见 [CHANGELOG.md](CHANGELOG.md)）
+- 构建产物：Release 中提供 **release 签名发行包**（arm64-v8a，R8 压缩，内置 Rime + 雾凇拼音 + Google 动态色彩主题工作室）与 **debug 签名测试包**；均为本机自签，签名密钥不随仓库分发。
 
 > 本仓库文档与代码只描述**相对上游的修改**；上游原有的输入法功能不在这里重复介绍。
 
@@ -97,9 +97,12 @@
 - 中英文 strings.xml 新增安全剪贴板文案；
 - Room schema app/schemas/...SecureClipboardDatabase/1.json。
 
-### 9. 1.6 新增：Gboard Material You UI、内置 Rime + 雾凇拼音、可选万象语法模型与安全加固
+### 9. 1.6–1.7 新增：Google HCT 动态色彩、高自由度主题工作室、内置 Rime + 雾凇拼音、可选万象语法模型与安全加固
 
-- **Gboard Material You (M3) 键盘 UI**：新增 `GboardLight` / `GboardDark` 主题并在 Android 12+ 默认启用 Monet 动态取色，重构圆角按键边框、胶囊形回车与功能切换键、水波纹反馈、候选栏、按键预览气泡与胶囊形剪贴板建议条，同时 100% 保留双通道安全剪贴板交互。
+- **Google 官方 HCT 动态色彩与高自由度主题工作室（1.7）**：
+  - 基于 Google 官方 `Hct` + `DynamicScheme` 实现动态色彩引擎，支持**跟随系统壁纸取色**或 **12 款 Pixel 种子色 / 自定义 Hex 取色**、**6 种 Material 3 调色板风格**（Tonal / Vibrant / Expressive / Neutral / Monochrome / Fidelity）、**4 档对比度**与 **AMOLED 纯黑深色底**；设置 App 同步升级 Material 3 动态色彩；
+  - 全新可视化**主题工作室**：支持从背景壁纸自动提取动态主色、毛玻璃按键透明度（`15%–100%`）、4 种按键胶囊造型预设、圆角/立体阴影/描边/间距/字重/字号实时预览调节，以及 **21 项部位独立 ARGB 调色盘**；
+  - 全套重绘 `2dp` 圆角现代按键图标，优化底行对称排版、候选胶囊与拼音栏视觉。
 - **单 APK 内置 Rime + 雾凇拼音（`rime-ice`）**：主包直接集成 `librime 1.16.1`（含 `lua` / `octagram` / `predict`）及雾凇拼音全拼 + 7 种双拼词库与 OpenCC 滤镜，无需额外安装 `plugin.rime`，首次启动默认激活中州韵（Rime）。
 - **可选万象 LTS 语法模型（按需下载/离线导入）**：默认关闭、零后台联网；用户可在设置中按需通过 HTTPS（强制 SHA-256 校验）下载或从本地导入 `wanxiang-lts-zh-hans.gram`（~366 MB）并自动重部署 Rime，支持随时停用或删除模型。
 - **隐私与安全进一步加固**：
@@ -168,7 +171,7 @@
 ## 四、实测与交付
 
 - 构建：`:app:assembleRelease` 成功产出 release 签名发行包（arm64-v8a，R8，apksigner 校验通过）；`:app:assembleDebug` 成功产出 debug 签名包；
-- 单测：81 个安全剪贴板 JVM 单测 + `SecurityHardeningTest` + `DataHierarchyTest` + `StringEscapeTest` 全部通过；
+- 单测：81 个安全剪贴板 JVM 单测 + `DynamicColorEngineTest` + `SecurityHardeningTest` + `DataHierarchyTest` + `StringEscapeTest` 全部通过；
 - 模拟器功能实测：通道 A/B、立即清空、旧明文迁移清库、隐私历史搜索、加密备份导出/导入；
 - 红队：零权限流氓 App 10 项攻击，私有库/IPC/Provider/日志/外部目录/伪造入口均被拦截；安全模式复制后剪贴板读空；
 - 词库/插件回归：见上文第二节、第三节；

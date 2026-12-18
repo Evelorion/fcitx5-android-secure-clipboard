@@ -41,12 +41,13 @@ open class PreeditUi(
     }
 
     private val cursorSpan by lazy {
-        CursorSpan(ctx, theme.keyTextColor, upView.paint.fontMetricsInt)
+        CursorSpan(ctx, theme.accentKeyBackgroundColor, upView.paint.fontMetricsInt)
     }
 
     private fun createTextView() = textView {
         setTextColor(theme.keyTextColor)
-        textSize = 16f
+        textSize = 15f
+        letterSpacing = 0.02f
         setupTextView?.invoke(this)
     }
 

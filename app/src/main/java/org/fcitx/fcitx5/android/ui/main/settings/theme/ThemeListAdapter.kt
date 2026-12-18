@@ -32,6 +32,16 @@ abstract class ThemeListAdapter : RecyclerView.Adapter<ThemeListAdapter.ViewHold
         notifyItemRangeInserted(OFFSET, themes.size)
     }
 
+    @android.annotation.SuppressLint("NotifyDataSetChanged")
+    fun replaceAllThemes(themes: List<Theme>) {
+        entries.clear()
+        entries.addAll(themes)
+        activeIndex = -1
+        lightIndex = -1
+        darkIndex = -1
+        notifyDataSetChanged()
+    }
+
     fun setSelectedThemes(active: Theme, light: Theme? = null, dark: Theme? = null) {
         val oldActive = entryAt(activeIndex)
         if (oldActive != active) {

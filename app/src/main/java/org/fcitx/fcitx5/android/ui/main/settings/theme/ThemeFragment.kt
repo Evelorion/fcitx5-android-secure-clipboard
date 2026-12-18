@@ -1,15 +1,18 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
- * SPDX-FileCopyrightText: Copyright 2021-2023 Fcitx5 for Android Contributors
+ * SPDX-FileCopyrightText: Copyright 2021-2026 Fcitx5 for Android Contributors
  */
 package org.fcitx.fcitx5.android.ui.main.settings.theme
 
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
 import androidx.annotation.Keep
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
@@ -35,18 +38,61 @@ import splitties.views.dsl.core.add
 import splitties.views.dsl.core.matchParent
 import splitties.views.dsl.core.wrapContent
 
+/**
+ * Wraps [KeyboardPreviewUi] in a crisp scaled Material 3 rounded card without negative-margin
+ * clipping hacks, auto-measuring to the exact scaled dimensions.
+ */
+class ScaledKeyboardPreviewCard(
+    context: android.content.Context,
+    val previewUi: KeyboardPreviewUi,
+    private val scaleFactor: Float = 0.60f
+) : FrameLayout(context) {
+
+    init {
+        val cardRadius = dp(18f)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = cardRadius
+        }
+        outlineProvider = ViewOutlineProvider.BACKGROUND
+        clipToOutline = true
+        elevation = dp(4f)
+
+        previewUi.root.apply {
+            pivotX = 0f
+            pivotY = 0f
+            scaleX = scaleFactor
+            scaleY = scaleFactor
+        }
+        addView(previewUi.root, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START))
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        previewUi.recalculateSize()
+        val rawW = previewUi.intrinsicWidth.coerceAtLeast(1)
+        val rawH = previewUi.intrinsicHeight.coerceAtLeast(1)
+        previewUi.root.measure(
+            MeasureSpec.makeMeasureSpec(rawW, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(rawH, MeasureSpec.EXACTLY)
+        )
+        val scaledW = (rawW * scaleFactor).toInt()
+        val scaledH = (rawH * scaleFactor).toInt()
+        setMeasuredDimension(scaledW, scaledH)
+    }
+}
+
 class ThemeFragment : Fragment() {
 
     private lateinit var previewUi: KeyboardPreviewUi
-
+    private lateinit var previewCard: ScaledKeyboardPreviewCard
     private lateinit var tabLayout: TabLayout
-
     private lateinit var viewPager: ViewPager2
 
     @Keep
     private val onThemeChangeListener = ThemeManager.OnThemeChangeListener {
         lifecycleScope.launch {
             previewUi.setTheme(it)
+            previewCard.requestLayout()
         }
     }
 
@@ -55,16 +101,15 @@ class ThemeFragment : Fragment() {
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View = with(requireContext()) {
-        previewUi = KeyboardPreviewUi(this, ThemeManager.activeTheme)
-        ThemeManager.addOnChangedListener(onThemeChangeListener)
-        val preview = previewUi.root.apply {
-            scaleX = 0.5f
-            scaleY = 0.5f
-            outlineProvider = ViewOutlineProvider.BOUNDS
-            elevation = dp(4f)
-        }
+        val surfaceBg = styledColor(com.google.android.material.R.attr.colorSurface)
 
-        tabLayout = TabLayout(this)
+        previewUi = KeyboardPreviewUi(this, ThemeManager.activeTheme)
+        previewCard = ScaledKeyboardPreviewCard(this, previewUi, scaleFactor = 0.58f)
+        ThemeManager.addOnChangedListener(onThemeChangeListener)
+
+        tabLayout = TabLayout(this).apply {
+            backgroundColor = surfaceBg
+        }
 
         viewPager = ViewPager2(this).apply {
             adapter = object : FragmentStateAdapter(this@ThemeFragment) {
@@ -86,20 +131,21 @@ class ThemeFragment : Fragment() {
         }.attach()
 
         val previewWrapper = constraintLayout {
-            add(preview, lParams(wrapContent, wrapContent) {
-                topOfParent(dp(-52))
+            backgroundColor = surfaceBg
+            add(previewCard, lParams(wrapContent, wrapContent) {
+                topOfParent(dp(6))
                 startOfParent()
                 endOfParent()
             })
             add(tabLayout, lParams(matchParent, wrapContent) {
+                below(previewCard, dp(8))
                 centerHorizontally()
                 bottomOfParent()
             })
-            backgroundColor = styledColor(android.R.attr.colorPrimary)
-            elevation = dp(4f)
         }
 
         constraintLayout {
+            backgroundColor = surfaceBg
             add(previewWrapper, lParams(height = wrapContent) {
                 topOfParent()
                 startOfParent()

@@ -28,13 +28,12 @@ class PreeditComponent : UniqueComponent<PreeditComponent>(), Dependent, InputBr
     val ui by lazy {
         val keyBorder = ThemeManager.prefs.keyBorder.getValue()
         val bkgColor =
-            if (!keyBorder && theme is Theme.Builtin) theme.barColor else theme.backgroundColor
+            if (!keyBorder && theme is Theme.Builtin) theme.barColor else theme.barColor
         PreeditUi(context, theme, setupTextView = {
             backgroundColor = bkgColor
-            horizontalPadding = dp(8)
+            setPadding(dp(14), dp(4), dp(14), dp(2))
         }).apply {
-            // TODO make it customizable
-            root.alpha = 0.8f
+            root.alpha = 1.0f
             root.visibility = View.INVISIBLE
         }
     }

@@ -25,9 +25,11 @@ class CandidateItemUi(override val ctx: Context, val theme: Theme) : Ui {
 
     private val text = view(::AutoScaleTextView) {
         scaleMode = AutoScaleTextView.Mode.Proportional
-        textSize = 18.5f // sp (Gboard clean candidate scale)
+        textSize = 18f // sp (Gboard clean candidate scale)
         isSingleLine = true
         gravity = gravityCenter
+        val hPad = (ctx.resources.displayMetrics.density * 11f).toInt()
+        setPadding(hPad, 0, hPad, 0)
         setTextColor(theme.candidateTextColor)
     }
 

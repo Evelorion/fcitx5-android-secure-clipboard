@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
- * SPDX-FileCopyrightText: Copyright 2021-2023 Fcitx5 for Android Contributors
+ * SPDX-FileCopyrightText: Copyright 2021-2026 Fcitx5 for Android Contributors
  */
 package org.fcitx.fcitx5.android.data.theme
 
@@ -12,7 +12,6 @@ import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceProvider
-import org.fcitx.fcitx5.android.data.theme.ThemeManager.activeTheme
 import org.fcitx.fcitx5.android.utils.WeakHashSet
 import org.fcitx.fcitx5.android.utils.appContext
 import org.fcitx.fcitx5.android.utils.isDarkMode
@@ -26,20 +25,28 @@ object ThemeManager {
     val BuiltinThemes = listOf(
         ThemePreset.GboardLight,
         ThemePreset.GboardDark,
+        ThemePreset.AMOLEDBlack,
+        ThemePreset.SakuraLight,
+        ThemePreset.EmeraldDark,
+        ThemePreset.NordLight,
+        ThemePreset.NordDark,
         ThemePreset.MaterialLight,
         ThemePreset.MaterialDark,
         ThemePreset.PixelLight,
         ThemePreset.PixelDark,
-        ThemePreset.NordLight,
-        ThemePreset.NordDark,
         ThemePreset.DeepBlue,
         ThemePreset.Monokai,
-        ThemePreset.AMOLEDBlack,
     )
 
     val DefaultTheme = ThemePreset.GboardDark
 
-    private var monetThemes = listOf(ThemeMonet.getLight(), ThemeMonet.getDark())
+    internal var prefsOrNull: ThemePrefs? = null
+        private set
+
+    private var monetThemes: List<Theme.Monet> = listOf(
+        ThemeMonet.getLight(null),
+        ThemeMonet.getDark(null)
+    )
 
     private val customThemes: MutableList<Theme.Custom> = ThemeFilesManager.listThemes()
 
@@ -50,22 +57,26 @@ object ThemeManager {
 
     fun getAllThemes() = customThemes + monetThemes + BuiltinThemes
 
+    fun getMonetThemes(): List<Theme.Monet> = monetThemes
+
+    fun refreshMonetThemes() {
+        val p = prefsOrNull
+        monetThemes = listOf(ThemeMonet.getLight(p), ThemeMonet.getDark(p))
+    }
+
     fun refreshThemes() {
         customThemes.clear()
         customThemes.addAll(ThemeFilesManager.listThemes())
+        refreshMonetThemes()
         activeTheme = evaluateActiveTheme()
     }
 
-    /**
-     * [backing property](https://kotlinlang.org/docs/properties.html#backing-properties)
-     * of [activeTheme]; holds the [Theme] object currently in use
-     */
     private lateinit var _activeTheme: Theme
 
     var activeTheme: Theme
         get() = _activeTheme
         private set(value) {
-            if (_activeTheme == value) return
+            if (this::_activeTheme.isInitialized && _activeTheme == value) return
             _activeTheme = value
             fireChange()
         }
@@ -82,18 +93,25 @@ object ThemeManager {
         onChangeListeners.remove(listener)
     }
 
+    fun notifyThemePrefsChanged() {
+        fireChange()
+    }
+
     private fun fireChange() {
+        if (!this::_activeTheme.isInitialized) return
         onChangeListeners.forEach { it.onThemeChange(_activeTheme) }
     }
 
-    val prefs = AppPrefs.getInstance().registerProvider(::ThemePrefs)
+    val prefs = AppPrefs.getInstance().registerProvider(::ThemePrefs).also {
+        prefsOrNull = it
+    }
 
     fun saveTheme(theme: Theme.Custom) {
         ThemeFilesManager.saveThemeFiles(theme)
         customThemes.indexOfFirst { it.name == theme.name }.also {
             if (it >= 0) customThemes[it] = theme else customThemes.add(0, theme)
         }
-        if (activeTheme.name == theme.name) {
+        if (this::_activeTheme.isInitialized && activeTheme.name == theme.name) {
             activeTheme = theme
         }
     }
@@ -103,18 +121,29 @@ object ThemeManager {
             ThemeFilesManager.deleteThemeFiles(it)
             customThemes.remove(it)
         }
-        if (activeTheme.name == name) {
+        if (this::_activeTheme.isInitialized && activeTheme.name == name) {
             activeTheme = evaluateActiveTheme()
         }
     }
 
     fun setNormalModeTheme(theme: Theme) {
-        // `normalModeTheme.setValue(theme)` would trigger `onThemePrefsChange` listener,
-        // which calls `fireChange()`.
-        // `activateTheme`'s setter would also trigger `fireChange()` when theme actually changes.
-        // write to backing property directly to avoid unnecessary `fireChange()`
         _activeTheme = theme
         prefs.normalModeTheme.setValue(theme)
+    }
+
+    /**
+     * Convenience helper to activate Google Dynamic Color (MonetLight + MonetDark following
+     * system day/night) in one tap.
+     */
+    fun activateDynamicColorPair() {
+        refreshMonetThemes()
+        val light = monetThemes.first { !it.isDark }
+        val dark = monetThemes.first { it.isDark }
+        prefs.lightModeTheme.setValue(light)
+        prefs.darkModeTheme.setValue(dark)
+        prefs.normalModeTheme.setValue(if (isDarkMode) dark else light)
+        prefs.followSystemDayNightTheme.setValue(true)
+        activeTheme = evaluateActiveTheme()
     }
 
     private fun evaluateActiveTheme(): Theme {
@@ -127,25 +156,70 @@ object ThemeManager {
 
     @Keep
     private val onThemePrefsChange = ManagedPreferenceProvider.OnChangeListener { key ->
-        if (prefs.dayNightModePrefNames.contains(key)) {
-            activeTheme = evaluateActiveTheme()
-        } else {
-            fireChange()
+        when {
+            prefs.monetGeneratorPrefNames.contains(key) -> {
+                refreshMonetThemes()
+                val evaluated = evaluateActiveTheme()
+                if (_activeTheme != evaluated) {
+                    activeTheme = evaluated
+                } else {
+                    fireChange()
+                }
+            }
+            prefs.dayNightModePrefNames.contains(key) -> {
+                activeTheme = evaluateActiveTheme()
+            }
+            else -> {
+                fireChange()
+            }
         }
+    }
+
+    /**
+     * One-time visual upgrade migration for users upgrading from v1.0–v1.6 whose
+     * SharedPreferences had legacy flat/borderless PixelDark/MaterialLight defaults persisted.
+     * Custom user-created themes (`Theme.Custom`) are never overwritten.
+     */
+    private fun migrateLegacyVisualDefaultsIfNeeded() {
+        if (prefs.uiV2MaterialYouMigrated.getValue()) return
+
+        val legacyBuiltinNames = setOf("PixelLight", "PixelDark", "MaterialLight", "MaterialDark")
+        val currentNormal = prefs.normalModeTheme.getValue()
+        val currentLight = prefs.lightModeTheme.getValue()
+        val currentDark = prefs.darkModeTheme.getValue()
+
+        if (currentLight !is Theme.Custom && (currentLight.name in legacyBuiltinNames || currentLight is Theme.Monet)) {
+            prefs.lightModeTheme.setValue(monetThemes.first { !it.isDark })
+        }
+        if (currentDark !is Theme.Custom && (currentDark.name in legacyBuiltinNames || currentDark is Theme.Monet)) {
+            prefs.darkModeTheme.setValue(monetThemes.first { it.isDark })
+        }
+        if (currentNormal !is Theme.Custom && currentNormal.name in legacyBuiltinNames) {
+            prefs.normalModeTheme.setValue(monetThemes.first { it.isDark == isDarkMode })
+        }
+        if (currentNormal !is Theme.Custom && currentLight !is Theme.Custom && currentDark !is Theme.Custom) {
+            prefs.keyBorder.setValue(true)
+            prefs.keyRadius.setValue(11)
+            prefs.keyHorizontalMargin.setValue(3)
+            prefs.keyVerticalMargin.setValue(5)
+            prefs.keyShadowDepth.setValue(1)
+            prefs.punctuationPosition.setValue(ThemePrefs.PunctuationPosition.TopRight)
+        }
+        prefs.uiV2MaterialYouMigrated.setValue(true)
     }
 
     fun init(configuration: Configuration) {
         isDarkMode = configuration.isDarkMode()
-        // fire all `OnThemeChangedListener`s on theme preferences change
+        prefsOrNull = prefs
+        refreshMonetThemes()
+        migrateLegacyVisualDefaultsIfNeeded()
         prefs.registerOnChangeListener(onThemePrefsChange)
         _activeTheme = evaluateActiveTheme()
     }
 
     fun onSystemPlatteChange(newConfig: Configuration) {
         isDarkMode = newConfig.isDarkMode()
-        monetThemes = listOf(ThemeMonet.getLight(), ThemeMonet.getDark())
-        // `ManagedThemePreference` finds a theme with same name in `getAllThemes()`
-        // thus `evaluateActiveTheme()` should be called after updating `monetThemes`
+        refreshMonetThemes()
         activeTheme = evaluateActiveTheme()
     }
 
@@ -159,5 +233,4 @@ object ThemeManager {
             }
         }
     }
-
 }
