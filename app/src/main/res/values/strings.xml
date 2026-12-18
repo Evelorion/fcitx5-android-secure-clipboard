@@ -618,4 +618,14 @@
     <string name="ai_dashboard_loss_ready">Pre-trained semantic prior ready</string>
     <string name="ai_dashboard_summary_template">• Neural Architecture: Causal-Attention + 2-Layer SiLU Residual MLP (D=48, H=64 · Int8 Quantized)\n• Privacy Vault: Android Keystore AES-256-GCM (0 Cloud Backup / Auto-muted on password fields)\n• Active Word Embeddings: %1$d vectors (%2$d personal trained words)\n• Continual Backprop Steps: %3$d steps (%4$s · %5$d adapted app buckets)\n• %6$s</string>
     <string name="ai_assistant_generating">Generating…</string>
+    <string name="ai_export_backup">Export Encrypted AI Memory (.fcai)</string>
+    <string name="ai_export_backup_summary">PBKDF2-HMAC-SHA256 (210k) + AES-256-GCM password-encrypted backup for reinstalls or device migration</string>
+    <string name="ai_import_backup">Import &amp; Merge Encrypted AI Memory</string>
+    <string name="ai_import_backup_summary">Restore and non-destructively merge personal habits from a .fcai backup file</string>
+    <string name="ai_backup_password_hint">Backup password (at least 6 characters)</string>
+    <string name="ai_backup_password_too_short">Please enter a password of at least 6 characters</string>
+    <string name="ai_backup_export_done">Encrypted AI memory backup exported</string>
+    <string name="ai_backup_export_failed">Failed to export AI memory backup</string>
+    <string name="ai_backup_import_done">Encrypted AI memory restored &amp; merged</string>
+    <string name="ai_backup_import_failed">Incorrect password or invalid .fcai backup file</string>
 </resources>

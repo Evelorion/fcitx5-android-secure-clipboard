@@ -569,6 +569,11 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         InputFeedbacks.syncSystemPrefs()
     }
 
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        SmartLearningEngine.flushAsync()
+    }
+
     override fun onCreateInputView(): View? {
         replaceInputViews(ThemeManager.activeTheme)
         // We will call `setInputView` by ourselves. This is fine.
@@ -1082,6 +1087,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         }
         hideStatusIcon()
         showingDialog?.dismiss()
+        // Flush any dirty neural weights immediately when leaving an input field so app updates
+        // (SIGKILL by PackageInstaller) or OEM background thread freezers never lose session memory!
+        SmartLearningEngine.flushAsync()
     }
 
     override fun onFinishInput() {
@@ -1105,6 +1113,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onDestroy() {
+        SmartLearningEngine.flushSync()
         recreateInputViewPrefs.forEach {
             it.unregisterOnChangeListener(recreateInputViewListener)
         }

@@ -5,7 +5,7 @@
 
 - 上游基线：eb5b50216e70484a009933d9519db76005f1faf3（master）
 - 许可证：LGPL-2.1-or-later（与上游一致）
-- 当前版本：**1.8**（更新日志见 [CHANGELOG.md](CHANGELOG.md)）
+- 当前版本：**1.8.1**（更新日志见 [CHANGELOG.md](CHANGELOG.md)）
 - 构建产物：Release 中提供 **release 签名发行包**（arm64-v8a，R8 压缩，内置 Rime + 雾凇拼音 + 端侧持续学习神经网络 AI + Google 动态色彩主题工作室）与 **debug 签名测试包**；均为本机自签，签名密钥不随仓库分发。
 
 > 本仓库文档与代码只描述**相对上游的修改**；上游原有的输入法功能不在这里重复介绍。
@@ -85,7 +85,7 @@
 
 ### 7. 新增：测试、工具与文档（测试工具不属于功能）
 
-- **106 个 JVM 单测**：涵盖安全剪贴板加密/状态机/策略/迁移/备份、沙箱与日志脱敏（`SecurityHardeningTest`）、HCT 动态色彩（`DynamicColorEngineTest`）以及端侧持续学习神经网络解析梯度校验、5000 步终身可塑性与语义偏好关联（`SmartLearningEngineTest`）；
+- **107 个 JVM 单测**：涵盖安全剪贴板加密/状态机/策略/迁移/备份、沙箱与日志脱敏（`SecurityHardeningTest`）、HCT 动态色彩（`DynamicColorEngineTest`）以及端侧持续学习神经网络解析梯度校验、5000 步终身可塑性、语义偏好关联与跨版本覆盖升级/断电自愈/口令加密备份（`SmartLearningEngineTest`）；
 - **androidTest 源码** 4 个文件（编译通过，未执行）；
 - 测试探针与红队 App 已从公开仓库与 Release 移除，不随分发提供。
 - docs/security/：源码审计、威胁模型、A–L 数据流隐私报告、性能/兼容说明、构建测试报告、红队报告、证据文件。
@@ -102,7 +102,7 @@
 - **端侧在线持续学习神经网络与 AI 智适应助手（1.8）**：
   - 原生实现 **Causal Self-Attention + 2 层 SiLU 残差持续学习神经网络**（`ContinualNeuralNetwork`，词/精确字级组合子词 `D=48` + 拼音字符 N-Gram 子词 `D_phon=16` + 应用与场景嵌入 `D_app=16`），单次前向重排 **~0.06 ms**、后台异步解析反向传播 **~0.14 ms**，与内置 Rime + 雾凇拼音无损协同；
   - 采用**零上下文基线差分增益 + 48 维余弦方向对齐门控**与**句末助词穿透**，消除「好 / 嗯 / 好的」等独立回复词误推荐，支持「我们去吃 / 我们去吃吧」自动关联个人最高频美食；
-  - 全部神经网络权重经 **Int8 对称量化 + Android Keystore 硬件级 AES-256-GCM** 加密存储（密码框与无痕模式自动静音，0 云备份，支持一键销毁并轮换硬件密钥）；
+  - 全部神经网络权重经 **Int8 对称量化 + Android Keystore 硬件级 AES-256-GCM** 加密存储（收起键盘即时 `fsync` 落盘 + `.bak` 双文件容灾自愈 + 按词条名跨版本无损合并；密码框与无痕模式自动静音，0 云备份，支持一键销毁并轮换硬件密钥，并提供 `PBKDF2-HMAC-SHA256 210k + AES-256-GCM` 口令加密 `.fcai` 记忆备份导出与合并导入）；
   - 工具栏改为**原尺寸大图标横向平滑滑动**，并新增 `✨ AI 智适应助手`（离线毫秒级盘古排版、隐私脱敏打码及可选自有 HTTPS/本地 Ollama 接口润色翻译）与「AI 智适应中心」仪表盘。
 - **Google 官方 HCT 动态色彩与高自由度主题工作室（1.7）**：
   - 基于 Google 官方 `Hct` + `DynamicScheme` 实现动态色彩引擎，支持**跟随系统壁纸取色**或 **12 款 Pixel 种子色 / 自定义 Hex 取色**、**6 种 Material 3 调色板风格**（Tonal / Vibrant / Expressive / Neutral / Monochrome / Fidelity）、**4 档对比度**与 **AMOLED 纯黑深色底**；设置 App 同步升级 Material 3 动态色彩；

@@ -618,4 +618,14 @@
     <string name="ai_dashboard_loss_ready">预训练语义基座就绪</string>
     <string name="ai_dashboard_summary_template">• 神经网络架构：Causal-Attention + 2层 SiLU 残差网络（D=48, H=64 · Int8 量化存储）\n• 硬件隐私金库：Android Keystore AES-256-GCM 加密（0 云备份 / 密码框自动静音）\n• 活跃语义词向量：%1$d 组（个人增量训练 %2$d 词）\n• 在线反向传播步数：%3$d 步（%4$s · 适配应用桶 %5$d 个）\n• %6$s</string>
     <string name="ai_assistant_generating">正在生成…</string>
+    <string name="ai_export_backup">导出加密 AI 记忆备份 (.fcai)</string>
+    <string name="ai_export_backup_summary">使用 PBKDF2-HMAC-SHA256 (210k) + AES-256-GCM 口令加密导出，换机或卸载重装也不丢习惯</string>
+    <string name="ai_import_backup">导入并合并加密 AI 记忆备份</string>
+    <string name="ai_import_backup_summary">从 .fcai 加密备份文件恢复并与当前已学习的个人习惯无损合并</string>
+    <string name="ai_backup_password_hint">设置/输入备份口令（至少 6 位）</string>
+    <string name="ai_backup_password_too_short">为保证加密强度，备份口令至少需要 6 位字符</string>
+    <string name="ai_backup_export_done">AI 加密记忆备份已成功导出</string>
+    <string name="ai_backup_export_failed">导出 AI 记忆备份失败</string>
+    <string name="ai_backup_import_done">AI 加密记忆已成功恢复并无损合并</string>
+    <string name="ai_backup_import_failed">口令错误或备份文件已损坏</string>
 </resources>

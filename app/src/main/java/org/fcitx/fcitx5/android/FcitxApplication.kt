@@ -138,7 +138,10 @@ class FcitxApplication : Application() {
             setValue(currentPid)
         }
         ClipboardManager.init(ctx)
-        SmartLearningEngine.init(ctx)
+        if (!isDirectBootMode) {
+            // Never touch the credential-protected Android Keystore AI vault before first user unlock
+            SmartLearningEngine.init(applicationContext)
+        }
         ThemeManager.init(resources.configuration)
         Locales.onLocaleChange(resources.configuration)
         registerReceiver(shutdownReceiver, IntentFilter(Intent.ACTION_SHUTDOWN))

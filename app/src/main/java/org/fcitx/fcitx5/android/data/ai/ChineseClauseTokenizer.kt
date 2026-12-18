@@ -187,7 +187,7 @@ object ChineseClauseTokenizer {
             if (isMergeableOovSingleChar(tok, dynamicKnownWords)) {
                 val sb = StringBuilder(tok)
                 var j = i + 1
-                while (j < resultReversed.size && (j - i) < 4 &&
+                while (j < resultReversed.size && (j - i) < MAX_WORD_LEN &&
                     isMergeableOovSingleChar(resultReversed[j], dynamicKnownWords)
                 ) {
                     sb.append(resultReversed[j])

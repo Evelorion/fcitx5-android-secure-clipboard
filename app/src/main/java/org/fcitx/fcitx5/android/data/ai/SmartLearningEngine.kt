@@ -5,6 +5,8 @@
 package org.fcitx.fcitx5.android.data.ai
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
 import kotlinx.coroutines.CoroutineName
@@ -20,7 +22,12 @@ import org.fcitx.fcitx5.android.core.CapabilityFlags
 import org.fcitx.fcitx5.android.core.CandidateWord
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import splitties.bitflags.hasFlag
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.ln
 import kotlin.math.min
 
@@ -138,24 +145,118 @@ class SmartLearningModel(
     @Volatile
     private var dirty = false
 
+    /**
+     * Set to true when an encrypted vault already exists on disk (`ai_memory.enc` / `.bak`) but
+     * startup decryption transiently failed (e.g. Keystore temporarily unavailable). While true,
+     * [saveToVaultIfDirty] refuses to clobber the existing disk vault unless recovery succeeds or
+     * the user explicitly invokes [wipeAll]!
+     */
+    @Volatile
+    private var protectExistingVaultFromOverwrite = false
+
     fun loadFromVault(): Boolean {
-        val restored = vault.loadNeuralCheckpointInto(neuralNet) ?: return false
-        synchronized(metaLock) {
-            customLlmConfig = restored.customLlmConfig
-            typoPairs.clear()
-            typoPairs.putAll(restored.typoPairs)
-            dirty = false
+        return when (val outcome = vault.loadNeuralCheckpointOutcome(neuralNet)) {
+            is EncryptedAiMemoryVault.VaultLoadOutcome.NoVaultOnDisk -> {
+                protectExistingVaultFromOverwrite = false
+                false
+            }
+            is EncryptedAiMemoryVault.VaultLoadOutcome.Loaded -> {
+                val restored = outcome.metadata
+                synchronized(metaLock) {
+                    customLlmConfig = restored.customLlmConfig
+                    typoPairs.clear()
+                    typoPairs.putAll(restored.typoPairs)
+                    dirty = false
+                    protectExistingVaultFromOverwrite = false
+                }
+                true
+            }
+            is EncryptedAiMemoryVault.VaultLoadOutcome.TransientOrDecryptError -> {
+                protectExistingVaultFromOverwrite = true
+                false
+            }
         }
-        return true
     }
 
     fun saveToVaultIfDirty(force: Boolean = false): Boolean {
+        if (protectExistingVaultFromOverwrite && vault.hasExistingVaultOnDisk()) {
+            // Attempt non-destructive recovery & merge of existing on-disk vault before saving!
+            val tempNet = ContinualNeuralNetwork()
+            val retry = vault.loadNeuralCheckpointOutcome(tempNet)
+            if (retry !is EncryptedAiMemoryVault.VaultLoadOutcome.Loaded) {
+                // Still transiently unreadable: NEVER overwrite the user's on-disk encrypted vault!
+                return false
+            }
+            // Merge any in-memory session updates on top of the recovered historical network
+            val currentSessionBytes = ByteArrayOutputStream().also { baos ->
+                DataOutputStream(baos).use { neuralNet.writeQuantizedCheckpoint(it) }
+            }.toByteArray()
+            DataInputStream(ByteArrayInputStream(currentSessionBytes)).use {
+                tempNet.mergeQuantizedCheckpoint(it)
+            }
+            val tempFullBytes = ByteArrayOutputStream().also { baos ->
+                DataOutputStream(baos).use { tempNet.writeQuantizedCheckpoint(it) }
+            }.toByteArray()
+            DataInputStream(ByteArrayInputStream(tempFullBytes)).use {
+                neuralNet.readQuantizedCheckpoint(it)
+            }
+            synchronized(metaLock) {
+                if (!customLlmConfig.isConfigured && retry.metadata.customLlmConfig.isConfigured) {
+                    customLlmConfig = retry.metadata.customLlmConfig
+                }
+                for ((tag, cnt) in retry.metadata.typoPairs) {
+                    typoPairs[tag] = min((typoPairs[tag] ?: 0) + cnt, 5_000)
+                }
+                protectExistingVaultFromOverwrite = false
+            }
+        }
+
         val (llmCfg, typosSnap) = synchronized(metaLock) {
             if (!dirty && !force) return true
             dirty = false
             customLlmConfig to HashMap(typoPairs)
         }
-        return vault.saveNeuralCheckpoint(neuralNet, llmCfg, typosSnap)
+        val ok = vault.saveNeuralCheckpoint(neuralNet, llmCfg, typosSnap)
+        if (!ok) {
+            synchronized(metaLock) { dirty = true }
+        }
+        return ok
+    }
+
+    fun exportPortableBackup(passphrase: CharArray): ByteArray? {
+        val (llmCfg, typosSnap) = synchronized(metaLock) {
+            customLlmConfig to HashMap(typoPairs)
+        }
+        return vault.exportPasswordEncryptedBackup(passphrase, neuralNet, llmCfg, typosSnap)
+    }
+
+    fun importPortableBackup(
+        backupBytes: ByteArray,
+        passphrase: CharArray,
+        mergeIntoExisting: Boolean = true
+    ): Boolean {
+        val restored = vault.importPasswordEncryptedBackup(
+            backupBytes = backupBytes,
+            passphrase = passphrase,
+            network = neuralNet,
+            mergeIntoExisting = mergeIntoExisting
+        ) ?: return false
+        synchronized(metaLock) {
+            if (!mergeIntoExisting || (!customLlmConfig.isConfigured && restored.customLlmConfig.isConfigured)) {
+                customLlmConfig = restored.customLlmConfig
+            }
+            if (!mergeIntoExisting) typoPairs.clear()
+            for ((tag, cnt) in restored.typoPairs) {
+                if (typoPairs.size >= MAX_TYPO_PAIRS && !typoPairs.containsKey(tag)) {
+                    typoPairs.minByOrNull { it.value }?.key?.let { typoPairs.remove(it) }
+                }
+                typoPairs[tag] = min((typoPairs[tag] ?: 0) + cnt, 5_000)
+            }
+            protectExistingVaultFromOverwrite = false
+            dirty = true
+        }
+        saveToVaultIfDirty(force = true)
+        return true
     }
 
     fun wipeAll(preserveCustomLlm: Boolean = false) {
@@ -165,6 +266,7 @@ class SmartLearningModel(
             if (!preserveCustomLlm) {
                 customLlmConfig = CustomLlmConfig()
             }
+            protectExistingVaultFromOverwrite = false
             dirty = false
             llm
         }
@@ -411,11 +513,39 @@ object SmartLearningEngine {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val trainDispatcher = Dispatchers.Default.limitedParallelism(1)
     private val trainScope = CoroutineScope(SupervisorJob() + trainDispatcher + CoroutineName("NeuralBackprop"))
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("NeuralVaultIO"))
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val ioDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher + CoroutineName("NeuralVaultIO"))
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     @Volatile
     private var model: SmartLearningModel? = null
+    private var initialLoadJob: Job? = null
     private var flushJob: Job? = null
+
+    @Volatile
+    var isInitialLoadFinished: Boolean = false
+        private set
+
+    private val stateChangedListeners = CopyOnWriteArraySet<() -> Unit>()
+
+    fun addOnStateChangedListener(listener: () -> Unit) {
+        stateChangedListeners.add(listener)
+    }
+
+    fun removeOnStateChangedListener(listener: () -> Unit) {
+        stateChangedListeners.remove(listener)
+    }
+
+    private fun notifyStateChangedOnMain() {
+        if (stateChangedListeners.isEmpty()) return
+        runCatching {
+            mainHandler.post {
+                for (l in stateChangedListeners) l.invoke()
+            }
+        }
+    }
 
     @Volatile
     var currentPackageName: String = ""
@@ -448,11 +578,20 @@ object SmartLearningEngine {
 
     fun init(context: Context) {
         if (model != null) return
-        val vaultFile = File(context.filesDir, EncryptedAiMemoryVault.VAULT_FILE_NAME)
+        // Always bind to credential-protected applicationContext.filesDir so app updates & reboots
+        // consistently address /data/user/0/<pkg>/files/ai_memory.enc.
+        val appCtx = context.applicationContext ?: context
+        val vaultFile = File(appCtx.filesDir, EncryptedAiMemoryVault.VAULT_FILE_NAME)
         val instance = SmartLearningModel(EncryptedAiMemoryVault(vaultFile))
         model = instance
-        ioScope.launch {
-            instance.loadFromVault()
+        isInitialLoadFinished = false
+        initialLoadJob = ioScope.launch {
+            try {
+                instance.loadFromVault()
+            } finally {
+                isInitialLoadFinished = true
+                notifyStateChangedOnMain()
+            }
         }
     }
 
@@ -626,6 +765,9 @@ object SmartLearningEngine {
             if (canLearn) {
                 val pkgSnap = currentPackageName
                 trainScope.launch {
+                    // Wait for cold-start Keystore vault restore to complete so early typing right
+                    // after an app update merges ON TOP OF historical memory instead of racing!
+                    initialLoadJob?.join()
                     m.trainOnCommittedClause(
                         committedRaw = committed,
                         contextWindow = prevWindow,
@@ -660,14 +802,30 @@ object SmartLearningEngine {
     private fun scheduleDebouncedSave() {
         flushJob?.cancel()
         flushJob = ioScope.launch {
-            delay(5_000L)
+            delay(1_200L)
+            initialLoadJob?.join()
+            model?.saveToVaultIfDirty()
+        }
+    }
+
+    /**
+     * Immediately flushes any pending learned neural weights to disk on the serialized IO thread.
+     * Invoked whenever the keyboard window hides or finishes an input session, ensuring zero loss
+     * if the user immediately installs an APK update or if the OS freezes background processes!
+     */
+    fun flushAsync() {
+        flushJob?.cancel()
+        flushJob = ioScope.launch {
+            initialLoadJob?.join()
             model?.saveToVaultIfDirty()
         }
     }
 
     fun flushSync() {
         flushJob?.cancel()
-        model?.saveToVaultIfDirty()
+        if (isInitialLoadFinished) {
+            model?.saveToVaultIfDirty()
+        }
     }
 
     fun wipeAllMemory(preserveCustomLlm: Boolean = true) {
@@ -679,5 +837,6 @@ object SmartLearningEngine {
         pendingBypassedTopCandidate = null
         pendingExplicitChoiceText = null
         model?.wipeAll(preserveCustomLlm = preserveCustomLlm)
+        notifyStateChangedOnMain()
     }
 }

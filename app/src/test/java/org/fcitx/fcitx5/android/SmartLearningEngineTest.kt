@@ -508,4 +508,94 @@ class SmartLearningEngineTest {
         assertTrue(AiAssistantClient.isAllowedEndpointUrl("http://127.0.0.1:11434/v1/chat/completions"))
         assertFalse(AiAssistantClient.isAllowedEndpointUrl("http://api.deepseek.com/v1/chat/completions"))
     }
+
+    @Test
+    fun appUpdatePersistenceRecoversFromTruncatedVaultProtectsTransientKeystoreAndMergesAcrossSeedUpgrades() {
+        val dir = tempFolder.newFolder("app_update_persistence")
+        val vaultFile = File(dir, EncryptedAiMemoryVault.VAULT_FILE_NAME)
+        val bakFile = File(dir, EncryptedAiMemoryVault.VAULT_BACKUP_FILE_NAME)
+        val keyProvider = InMemoryAiKeyProvider()
+
+        // 1. User trains personal words & fuzzy habits on old APK version, flushing twice so both
+        //    primary ai_memory.enc and ai_memory.enc.bak exist on disk
+        val modelV1 = SmartLearningModel(EncryptedAiMemoryVault(vaultFile, keyProvider))
+        repeat(6) {
+            modelV1.trainOnCommittedClause("重庆小面", emptyList(), "com.sankuai.meituan")
+        }
+        assertTrue(modelV1.saveToVaultIfDirty(force = true))
+        repeat(4) {
+            modelV1.trainOnCommittedClause(
+                committedRaw = "量子算子",
+                contextWindow = listOf("验证"),
+                packageName = "com.github.android",
+                committedPreeditRaw = "yijing",
+                abortedTypoPreeditRaw = "yijin"
+            )
+        }
+        assertTrue(modelV1.saveToVaultIfDirty(force = true))
+        assertTrue(vaultFile.isFile && bakFile.isFile)
+
+        // 2. Simulate SIGKILL mid-write during APK update (primary ai_memory.enc truncated to 5 bytes):
+        //    updated app MUST automatically recover from ai_memory.enc.bak and self-heal primary!
+        vaultFile.writeBytes(byteArrayOf(0x46, 0x35, 0x00, 0x01, 0x02))
+        val modelAfterKill = SmartLearningModel(EncryptedAiMemoryVault(vaultFile, keyProvider))
+        assertTrue("Expected automatic recovery from .bak vault", modelAfterKill.loadFromVault())
+        assertTrue("Expected '重庆小面' preserved after .bak recovery", modelAfterKill.isKnownDynamicWord("重庆小面"))
+        // Re-persist latest state so primary contains both "重庆小面" and "量子算子"
+        repeat(4) {
+            modelAfterKill.trainOnCommittedClause("量子算子", listOf("验证"), "com.github.android")
+        }
+        assertTrue(modelAfterKill.saveToVaultIfDirty(force = true))
+
+        // 3. Simulate transient Android Keystore busy/unavailable at cold boot right after APK update:
+        //    typing new words while protected MUST NEVER clobber existing ai_memory.enc, and once
+        //    Keystore recovers, saving MUST non-destructively merge old + new habits!
+        keyProvider.simulateTransientUnavailable = true
+        val modelTransient = SmartLearningModel(EncryptedAiMemoryVault(vaultFile, keyProvider))
+        assertFalse(modelTransient.loadFromVault())
+        repeat(5) {
+            modelTransient.trainOnCommittedClause("潮汕牛肉锅", emptyList(), "com.tencent.mm")
+        }
+        assertFalse(
+            "Must refuse to overwrite existing on-disk vault while Keystore is transiently unavailable",
+            modelTransient.saveToVaultIfDirty(force = true)
+        )
+
+        // Keystore becomes ready again -> save recovers disk vault and merges "潮汕牛肉锅" on top!
+        keyProvider.simulateTransientUnavailable = false
+        assertTrue(modelTransient.saveToVaultIfDirty(force = true))
+
+        val modelMergedVerify = SmartLearningModel(EncryptedAiMemoryVault(vaultFile, keyProvider))
+        assertTrue(modelMergedVerify.loadFromVault())
+        assertTrue(modelMergedVerify.isKnownDynamicWord("重庆小面"))
+        assertTrue(modelMergedVerify.isKnownDynamicWord("量子算子"))
+        assertTrue(modelMergedVerify.isKnownDynamicWord("潮汕牛肉锅"))
+        val diningPreds = modelMergedVerify.predictNextWords(listOf("我们去吃吧"), "com.tencent.mm")
+        assertTrue("Merged dining predictions should include both old & new personal dishes: $diningPreds",
+            diningPreds.contains("重庆小面") && diningPreds.contains("潮汕牛肉锅"))
+        val codePreds = modelMergedVerify.predictNextWords(listOf("验证"), "com.github.android")
+        assertTrue("Merged coding predictions should retain '量子算子': $codePreds", codePreds.contains("量子算子"))
+
+        // 4. Verify portable PBKDF2-HMAC-SHA256 (210k) + AES-256-GCM .fcai backup across clean reinstall / new phone!
+        val backupBytes = modelMergedVerify.exportPortableBackup("StrongPass#2026".toCharArray())
+        assertTrue(backupBytes != null && backupBytes.size > 64)
+        val rawStr = backupBytes!!.toString(Charsets.UTF_8)
+        assertFalse(rawStr.contains("重庆小面"))
+        assertFalse(rawStr.contains("潮汕牛肉锅"))
+
+        val newPhoneModel = newModel("new_phone_reinstall")
+        repeat(4) {
+            newPhoneModel.trainOnCommittedClause("桂林卤粉", emptyList(), "com.tencent.mm")
+        }
+        // Wrong passphrase must fail cleanly without harming existing newPhoneModel habits
+        assertFalse(newPhoneModel.importPortableBackup(backupBytes, "WrongPass999".toCharArray()))
+        assertTrue(newPhoneModel.isKnownDynamicWord("桂林卤粉"))
+
+        // Correct passphrase merges backup habits with newPhoneModel's existing "桂林卤粉"!
+        assertTrue(newPhoneModel.importPortableBackup(backupBytes, "StrongPass#2026".toCharArray(), mergeIntoExisting = true))
+        assertTrue(newPhoneModel.isKnownDynamicWord("桂林卤粉"))
+        assertTrue(newPhoneModel.isKnownDynamicWord("重庆小面"))
+        assertTrue(newPhoneModel.isKnownDynamicWord("潮汕牛肉锅"))
+        assertTrue(newPhoneModel.isKnownDynamicWord("量子算子"))
+    }
 }

@@ -37,5 +37,8 @@
             path="ai_memory.enc" />
         <exclude
             domain="file"
+            path="ai_memory.enc.bak" />
+        <exclude
+            domain="file"
             path="ai_memory.enc.tmp" />
 </full-backup-content>

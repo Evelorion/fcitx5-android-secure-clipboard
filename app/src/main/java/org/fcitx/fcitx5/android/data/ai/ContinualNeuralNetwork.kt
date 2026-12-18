@@ -1410,62 +1410,270 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         writeFloatArray(out, eBos)
     }
 
-    fun readQuantizedCheckpoint(inp: DataInputStream): Boolean = synchronized(lock) {
+    private data class DecodedCheckpoint(
+        val steps: Int,
+        val loss: Float,
+        val appBuckets: List<Int>,
+        val words: Array<String>,
+        val usages: IntArray,
+        val lastAccess: IntArray,
+        val biases: FloatArray,
+        val qInWord: Int8Quantizer.QuantizedMatrix,
+        val qOutWord: Int8Quantizer.QuantizedMatrix,
+        val qInChar: Int8Quantizer.QuantizedMatrix,
+        val qOutChar: Int8Quantizer.QuantizedMatrix,
+        val qApp: Int8Quantizer.QuantizedMatrix,
+        val qScene: Int8Quantizer.QuantizedMatrix,
+        val qPhon: Int8Quantizer.QuantizedMatrix,
+        val qW1: Int8Quantizer.QuantizedMatrix,
+        val b1Arr: FloatArray,
+        val qW2: Int8Quantizer.QuantizedMatrix,
+        val b2Arr: FloatArray,
+        val qWAppSkip: Int8Quantizer.QuantizedMatrix,
+        val qWPhonSkip: Int8Quantizer.QuantizedMatrix,
+        val qWAttn: Int8Quantizer.QuantizedMatrix,
+        val posAttnArr: FloatArray,
+        val uAttnArr: FloatArray,
+        val eBosArr: FloatArray
+    )
+
+    private fun decodeCheckpointStream(inp: DataInputStream): DecodedCheckpoint? {
         val fmt = inp.readInt()
-        if (fmt != CHECKPOINT_FORMAT_V1) return false
-        resetToPretrainedSemanticPrior()
-
-        totalTrainSteps = inp.readInt()
-        emaLoss = inp.readFloat()
+        if (fmt != CHECKPOINT_FORMAT_V1) return null
+        val steps = inp.readInt().coerceAtLeast(0)
+        val loss = inp.readFloat().let { if (it.isNaN() || it.isInfinite()) 0f else it }
         val abCount = inp.readInt().coerceIn(0, APP_BUCKETS)
-        adaptedAppBuckets.clear()
-        repeat(abCount) { adaptedAppBuckets.add(inp.readInt()) }
+        val apps = ArrayList<Int>(abCount)
+        repeat(abCount) { apps.add(inp.readInt().coerceIn(0, APP_BUCKETS - 1)) }
 
-        val vCount = inp.readInt().coerceIn(0, MAX_VOCAB)
-        wordToId.clear()
-        idToWord.clear()
-        vocabCharBuckets.fill(null)
+        val vCount = inp.readInt().coerceIn(0, MAX_VOCAB * 2)
+        val words = Array(vCount) { "" }
+        val usages = IntArray(vCount)
+        val lastAcc = IntArray(vCount)
+        val biases = FloatArray(vCount)
         for (i in 0 until vCount) {
-            val w = inp.readUTF()
-            wordToId[w] = i
-            idToWord.add(w)
-            vocabCharBuckets[i] = extractCharBuckets(w)
-            val usage = inp.readInt()
-            wordUsageCount[i] = usage
-            wordLastAccessStep[i] = inp.readInt()
-            bOutWord[i] = inp.readFloat()
-            // Warm-initialize second-moment accumulator for trained words after reboot
-            if (usage > 0) {
-                val warmG2 = min(ADAGRAD_INIT + 0.08f * ln(1f + usage.toFloat()), 1.2f)
-                g2InWord[i] = warmG2
-                g2OutWord[i] = warmG2
+            words[i] = inp.readUTF()
+            usages[i] = inp.readInt().coerceAtLeast(0)
+            lastAcc[i] = inp.readInt().coerceAtLeast(0)
+            biases[i] = inp.readFloat().coerceIn(-4f, 4f)
+        }
+
+        val qInWord = readQuantizedMatrixRaw(inp)
+        val qOutWord = readQuantizedMatrixRaw(inp)
+        val qInChar = readQuantizedMatrixRaw(inp)
+        val qOutChar = readQuantizedMatrixRaw(inp)
+        val qApp = readQuantizedMatrixRaw(inp)
+        val qScene = readQuantizedMatrixRaw(inp)
+        val qPhon = readQuantizedMatrixRaw(inp)
+        val qW1 = readQuantizedMatrixRaw(inp)
+        val b1Arr = readFloatArrayRaw(inp)
+        val qW2 = readQuantizedMatrixRaw(inp)
+        val b2Arr = readFloatArrayRaw(inp)
+        val qWAppSkip = readQuantizedMatrixRaw(inp)
+        val qWPhonSkip = readQuantizedMatrixRaw(inp)
+        val qWAttn = readQuantizedMatrixRaw(inp)
+        val posAttnArr = readFloatArrayRaw(inp)
+        val uAttnArr = readFloatArrayRaw(inp)
+        val eBosArr = readFloatArrayRaw(inp)
+
+        return DecodedCheckpoint(
+            steps = steps,
+            loss = loss,
+            appBuckets = apps,
+            words = words,
+            usages = usages,
+            lastAccess = lastAcc,
+            biases = biases,
+            qInWord = qInWord,
+            qOutWord = qOutWord,
+            qInChar = qInChar,
+            qOutChar = qOutChar,
+            qApp = qApp,
+            qScene = qScene,
+            qPhon = qPhon,
+            qW1 = qW1,
+            b1Arr = b1Arr,
+            qW2 = qW2,
+            b2Arr = b2Arr,
+            qWAppSkip = qWAppSkip,
+            qWPhonSkip = qWPhonSkip,
+            qWAttn = qWAttn,
+            posAttnArr = posAttnArr,
+            uAttnArr = uAttnArr,
+            eBosArr = eBosArr
+        )
+    }
+
+    /**
+     * Version-proof & seed-expansion-proof checkpoint loader.
+     *
+     * Always initializes the latest APK's built-in [SemanticSeedInitializer] seeds first, then
+     * remaps every saved word by its exact [String] identity (never by fragile integer index!),
+     * and adapts matrices dimension-safely so personal vocabulary, usage frequencies, word
+     * embeddings, and app adaptations survive across every future app update!
+     */
+    fun readQuantizedCheckpoint(inp: DataInputStream): Boolean = synchronized(lock) {
+        val snap = decodeCheckpointStream(inp) ?: return false
+        return applyDecodedSnapshotFullLocked(snap)
+    }
+
+    /**
+     * Non-destructive checkpoint merger used when importing an encrypted `.fcai` backup or
+     * reconciling pre-load session activity with an existing disk checkpoint.
+     * Combines personal vocabularies, sums usage counts, and blends embeddings by usage weight.
+     */
+    fun mergeQuantizedCheckpoint(inp: DataInputStream): Boolean = synchronized(lock) {
+        val snap = decodeCheckpointStream(inp) ?: return false
+        if (totalTrainSteps == 0 && learnedPersonalWordCount() == 0) {
+            return applyDecodedSnapshotFullLocked(snap)
+        }
+
+        totalTrainSteps = min(2_000_000_000, totalTrainSteps + snap.steps)
+        if (snap.loss > 0f) {
+            emaLoss = if (emaLoss > 0f) 0.5f * (emaLoss + snap.loss) else snap.loss
+        }
+        adaptedAppBuckets.addAll(snap.appBuckets)
+
+        val inCols = snap.qInWord.cols
+        val outCols = snap.qOutWord.cols
+        val savedInFlat = FloatArray(snap.qInWord.rows * max(1, inCols))
+        val savedOutFlat = FloatArray(snap.qOutWord.rows * max(1, outCols))
+        if (inCols > 0) Int8Quantizer.dequantizeInto(snap.qInWord, savedInFlat)
+        if (outCols > 0) Int8Quantizer.dequantizeInto(snap.qOutWord, savedOutFlat)
+        val copyInCols = min(inCols, D_EMB)
+        val copyOutCols = min(outCols, D_EMB)
+
+        for (i in snap.words.indices) {
+            val w = snap.words[i]
+            if (w.isEmpty()) continue
+            val impUsage = snap.usages[i]
+            val impLastAcc = snap.lastAccess[i]
+            val existingId = wordToId[w]
+            val isBuiltInCore = (existingId != null && existingId < coreSeedCount)
+            if (isBuiltInCore && impUsage == 0 && impLastAcc == 0) continue
+
+            val targetId = existingId ?: getOrAllocateWordIdLocked(w, allowEvict = true)
+            if (targetId < 0) continue
+
+            val curUsage = wordUsageCount[targetId]
+            val destOff = targetId * D_EMB
+            if (curUsage == 0) {
+                wordUsageCount[targetId] = impUsage
+                wordLastAccessStep[targetId] = max(wordLastAccessStep[targetId], impLastAcc)
+                bOutWord[targetId] = snap.biases[i]
+                if (i < snap.qInWord.rows && copyInCols > 0) {
+                    System.arraycopy(savedInFlat, i * inCols, eInWord, destOff, copyInCols)
+                }
+                if (i < snap.qOutWord.rows && copyOutCols > 0) {
+                    System.arraycopy(savedOutFlat, i * outCols, eOutWord, destOff, copyOutCols)
+                }
+            } else if (impUsage > 0) {
+                val tot = (curUsage + impUsage).toFloat()
+                val wCur = curUsage / tot
+                val wImp = impUsage / tot
+                wordUsageCount[targetId] = min(100_000, curUsage + impUsage)
+                wordLastAccessStep[targetId] = totalTrainSteps
+                bOutWord[targetId] = (wCur * bOutWord[targetId] + wImp * snap.biases[i]).coerceIn(-3.5f, 3.5f)
+                if (i < snap.qInWord.rows && copyInCols > 0) {
+                    val srcOff = i * inCols
+                    for (d in 0 until copyInCols) {
+                        eInWord[destOff + d] = wCur * eInWord[destOff + d] + wImp * savedInFlat[srcOff + d]
+                    }
+                }
+                if (i < snap.qOutWord.rows && copyOutCols > 0) {
+                    val srcOff = i * outCols
+                    for (d in 0 until copyOutCols) {
+                        eOutWord[destOff + d] = wCur * eOutWord[destOff + d] + wImp * savedOutFlat[srcOff + d]
+                    }
+                }
+            }
+            if (!isBuiltInCore) {
+                System.arraycopy(eInWord, destOff, eInWordPrior, destOff, D_EMB)
+                System.arraycopy(eOutWord, destOff, eOutWordPrior, destOff, D_EMB)
             }
         }
-
-        readQuantizedMatrixInto(inp, eInWord)
-        readQuantizedMatrixInto(inp, eOutWord)
-        readQuantizedMatrixInto(inp, eInChar)
-        readQuantizedMatrixInto(inp, eOutChar)
-        readQuantizedMatrixInto(inp, eApp)
-        readQuantizedMatrixInto(inp, eScene)
-        readQuantizedMatrixInto(inp, ePhon)
-        readQuantizedMatrixInto(inp, w1)
-        readFloatArrayInto(inp, b1)
-        readQuantizedMatrixInto(inp, w2)
-        readFloatArrayInto(inp, b2)
-        readQuantizedMatrixInto(inp, wAppSkip)
-        readQuantizedMatrixInto(inp, wPhonSkip)
-        readQuantizedMatrixInto(inp, wAttn)
-        readFloatArrayInto(inp, posAttn)
-        readFloatArrayInto(inp, uAttn)
-        readFloatArrayInto(inp, eBos)
-        // Anchor L2-SP prior for restored personal words so lifelong updates preserve learned categories
-        for (id in coreSeedCount until vCount) {
-            val off = id * D_EMB
-            System.arraycopy(eInWord, off, eInWordPrior, off, D_EMB)
-            System.arraycopy(eOutWord, off, eOutWordPrior, off, D_EMB)
-        }
         true
+    }
+
+    private fun applyDecodedSnapshotFullLocked(snap: DecodedCheckpoint): Boolean {
+        resetToPretrainedSemanticPrior()
+        totalTrainSteps = snap.steps
+        emaLoss = snap.loss
+        adaptedAppBuckets.clear()
+        adaptedAppBuckets.addAll(snap.appBuckets)
+
+        dequantizeMatrixAdaptive(snap.qInChar, eInChar, CHAR_BUCKETS, D_EMB, allowPartialDims = true)
+        dequantizeMatrixAdaptive(snap.qOutChar, eOutChar, CHAR_BUCKETS, D_EMB, allowPartialDims = true)
+        dequantizeMatrixAdaptive(snap.qApp, eApp, APP_BUCKETS, D_APP, allowPartialDims = true)
+        dequantizeMatrixAdaptive(snap.qScene, eScene, SCENE_COUNT, D_APP, allowPartialDims = true)
+        dequantizeMatrixAdaptive(snap.qPhon, ePhon, PHON_BUCKETS, D_PHON, allowPartialDims = true)
+        if (dequantizeMatrixAdaptive(snap.qW1, w1, D_HID, D_IN, false) && snap.b1Arr.size == D_HID) {
+            System.arraycopy(snap.b1Arr, 0, b1, 0, D_HID)
+        }
+        if (dequantizeMatrixAdaptive(snap.qW2, w2, D_EMB, D_HID, false) && snap.b2Arr.size == D_EMB) {
+            System.arraycopy(snap.b2Arr, 0, b2, 0, D_EMB)
+        }
+        dequantizeMatrixAdaptive(snap.qWAppSkip, wAppSkip, D_EMB, D_APP, false)
+        dequantizeMatrixAdaptive(snap.qWPhonSkip, wPhonSkip, D_EMB, D_PHON, false)
+        if (dequantizeMatrixAdaptive(snap.qWAttn, wAttn, D_ATTN, D_EMB, false)) {
+            if (snap.posAttnArr.size == posAttn.size) System.arraycopy(snap.posAttnArr, 0, posAttn, 0, posAttn.size)
+            if (snap.uAttnArr.size == uAttn.size) System.arraycopy(snap.uAttnArr, 0, uAttn, 0, uAttn.size)
+        }
+        if (snap.eBosArr.isNotEmpty()) {
+            System.arraycopy(snap.eBosArr, 0, eBos, 0, min(snap.eBosArr.size, D_EMB))
+        }
+
+        val inCols = snap.qInWord.cols
+        val outCols = snap.qOutWord.cols
+        val savedInFlat = FloatArray(snap.qInWord.rows * max(1, inCols))
+        val savedOutFlat = FloatArray(snap.qOutWord.rows * max(1, outCols))
+        if (inCols > 0) Int8Quantizer.dequantizeInto(snap.qInWord, savedInFlat)
+        if (outCols > 0) Int8Quantizer.dequantizeInto(snap.qOutWord, savedOutFlat)
+        val copyInCols = min(inCols, D_EMB)
+        val copyOutCols = min(outCols, D_EMB)
+
+        for (i in snap.words.indices) {
+            val w = snap.words[i]
+            if (w.isEmpty()) continue
+            val usage = snap.usages[i]
+            val lastAcc = snap.lastAccess[i]
+            val bias = snap.biases[i]
+            val existingId = wordToId[w]
+            val isBuiltInCore = (existingId != null && existingId < coreSeedCount)
+            val targetId = existingId ?: getOrAllocateWordIdLocked(w, allowEvict = true)
+            if (targetId < 0) continue
+            wordUsageCount[targetId] = usage
+            wordLastAccessStep[targetId] = lastAcc
+            val destOff = targetId * D_EMB
+            if (isBuiltInCore) {
+                val touched = (usage > 0 || lastAcc > 0)
+                if (touched && i < snap.qInWord.rows && copyInCols > 0) {
+                    System.arraycopy(savedInFlat, i * inCols, eInWord, destOff, copyInCols)
+                }
+                if ((touched || inCols == D_EMB) && i < snap.qOutWord.rows && copyOutCols > 0) {
+                    if (touched || abs(bias - bOutWord[targetId]) > 0.015f) {
+                        System.arraycopy(savedOutFlat, i * outCols, eOutWord, destOff, copyOutCols)
+                        bOutWord[targetId] = bias
+                    }
+                }
+            } else {
+                bOutWord[targetId] = bias
+                if (i < snap.qInWord.rows && copyInCols > 0) {
+                    System.arraycopy(savedInFlat, i * inCols, eInWord, destOff, copyInCols)
+                }
+                if (i < snap.qOutWord.rows && copyOutCols > 0) {
+                    System.arraycopy(savedOutFlat, i * outCols, eOutWord, destOff, copyOutCols)
+                }
+                System.arraycopy(eInWord, destOff, eInWordPrior, destOff, D_EMB)
+                System.arraycopy(eOutWord, destOff, eOutWordPrior, destOff, D_EMB)
+            }
+            if (usage > 0) {
+                val warmG2 = min(ADAGRAD_INIT + 0.08f * ln(1f + usage.toFloat()), 1.2f)
+                g2InWord[targetId] = warmG2
+                g2OutWord[targetId] = warmG2
+            }
+        }
+        return true
     }
 
     private fun writeQuantizedMatrix(out: DataOutputStream, flat: FloatArray, rows: Int, cols: Int) {
@@ -1476,13 +1684,36 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         out.write(qm.data)
     }
 
-    private fun readQuantizedMatrixInto(inp: DataInputStream, dest: FloatArray) {
-        val rows = inp.readInt().coerceIn(0, MAX_VOCAB * 2)
-        val cols = inp.readInt().coerceIn(0, D_IN * 2)
+    private fun readQuantizedMatrixRaw(inp: DataInputStream): Int8Quantizer.QuantizedMatrix {
+        val rows = inp.readInt().coerceIn(0, MAX_VOCAB * 4)
+        val cols = inp.readInt().coerceIn(0, D_IN * 4)
         val scales = FloatArray(rows) { inp.readFloat() }
         val bytes = ByteArray(rows * cols)
         inp.readFully(bytes)
-        Int8Quantizer.dequantizeInto(Int8Quantizer.QuantizedMatrix(rows, cols, scales, bytes), dest)
+        return Int8Quantizer.QuantizedMatrix(rows, cols, scales, bytes)
+    }
+
+    private fun dequantizeMatrixAdaptive(
+        qm: Int8Quantizer.QuantizedMatrix,
+        dest: FloatArray,
+        expectedRows: Int,
+        expectedCols: Int,
+        allowPartialDims: Boolean
+    ): Boolean {
+        if (qm.rows <= 0 || qm.cols <= 0) return false
+        if (qm.rows == expectedRows && qm.cols == expectedCols) {
+            Int8Quantizer.dequantizeInto(qm, dest)
+            return true
+        }
+        if (!allowPartialDims) return false
+        val tmp = FloatArray(qm.rows * qm.cols)
+        Int8Quantizer.dequantizeInto(qm, tmp)
+        val copyR = min(qm.rows, expectedRows)
+        val copyC = min(qm.cols, expectedCols)
+        for (r in 0 until copyR) {
+            System.arraycopy(tmp, r * qm.cols, dest, r * expectedCols, copyC)
+        }
+        return true
     }
 
     private fun writeFloatArray(out: DataOutputStream, arr: FloatArray) {
@@ -1490,9 +1721,9 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         for (v in arr) out.writeFloat(v)
     }
 
-    private fun readFloatArrayInto(inp: DataInputStream, dest: FloatArray) {
-        val n = inp.readInt().coerceIn(0, dest.size)
-        for (i in 0 until n) dest[i] = inp.readFloat()
+    private fun readFloatArrayRaw(inp: DataInputStream): FloatArray {
+        val n = inp.readInt().coerceIn(0, MAX_VOCAB * 4)
+        return FloatArray(n) { inp.readFloat() }
     }
 
     private fun getOrAllocateWordIdLocked(word: String, allowEvict: Boolean): Int {

@@ -45,7 +45,8 @@ internal class DataProviderSandbox(rawBaseDir: File) {
             lower == "secure_clbdb" ||
             lower.startsWith("secure_clbdb-") ||
             lower == "ai_memory.enc" ||
-            lower.startsWith("ai_memory.")
+            lower.startsWith("ai_memory.") ||
+            lower.endsWith(".fcai")
     }
 
     fun isRestrictedPath(canonicalFile: File): Boolean {

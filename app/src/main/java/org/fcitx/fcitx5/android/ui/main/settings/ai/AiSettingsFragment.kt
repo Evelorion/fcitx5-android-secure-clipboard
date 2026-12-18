@@ -4,13 +4,19 @@
  */
 package org.fcitx.fcitx5.android.ui.main.settings.ai
 
+import android.net.Uri
 import android.text.InputType
 import android.widget.EditText
 import android.widget.LinearLayout
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.lifecycleScope
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceScreen
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.ai.AiAssistantClient
 import org.fcitx.fcitx5.android.data.ai.CustomLlmConfig
@@ -19,6 +25,9 @@ import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceFragment
 import org.fcitx.fcitx5.android.utils.toast
 import splitties.dimensions.dp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * "AI 智适应中心" settings & privacy dashboard.
@@ -31,7 +40,35 @@ class AiSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance().ai) 
 
     private lateinit var dashboardPref: Preference
     private lateinit var byokConfigPref: Preference
+    private lateinit var exportBackupPref: Preference
+    private lateinit var importBackupPref: Preference
     private lateinit var wipeMemoryPref: Preference
+
+    private var pendingExportPassword: CharArray? = null
+
+    private val vaultStateListener: () -> Unit = {
+        if (isAdded && ::dashboardPref.isInitialized) {
+            refreshDashboard()
+        }
+    }
+
+    private val exportDocumentLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+            val pwd = pendingExportPassword
+            pendingExportPassword = null
+            if (uri == null || pwd == null) {
+                pwd?.fill('\u0000')
+                return@registerForActivityResult
+            }
+            performEncryptedExport(uri, pwd)
+        }
+
+    private val importDocumentLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                promptImportPasswordAndRestore(uri)
+            }
+        }
 
     override fun onPreferenceUiCreated(screen: PreferenceScreen) {
         val ctx = requireContext()
@@ -69,6 +106,30 @@ class AiSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance().ai) 
         }
         manageCat.addPreference(byokConfigPref)
 
+        exportBackupPref = Preference(ctx).apply {
+            key = "ai_export_encrypted_backup"
+            isIconSpaceReserved = false
+            setTitle(R.string.ai_export_backup)
+            setSummary(R.string.ai_export_backup_summary)
+            setOnPreferenceClickListener {
+                promptExportPasswordAndCreateFile()
+                true
+            }
+        }
+        manageCat.addPreference(exportBackupPref)
+
+        importBackupPref = Preference(ctx).apply {
+            key = "ai_import_encrypted_backup"
+            isIconSpaceReserved = false
+            setTitle(R.string.ai_import_backup)
+            setSummary(R.string.ai_import_backup_summary)
+            setOnPreferenceClickListener {
+                importDocumentLauncher.launch(arrayOf("*/*"))
+                true
+            }
+        }
+        manageCat.addPreference(importBackupPref)
+
         wipeMemoryPref = Preference(ctx).apply {
             key = "ai_wipe_all_memory"
             isIconSpaceReserved = false
@@ -86,20 +147,26 @@ class AiSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance().ai) 
 
     override fun onResume() {
         super.onResume()
+        SmartLearningEngine.addOnStateChangedListener(vaultStateListener)
         if (::dashboardPref.isInitialized) {
             refreshDashboard()
         }
     }
 
+    override fun onPause() {
+        SmartLearningEngine.removeOnStateChangedListener(vaultStateListener)
+        super.onPause()
+    }
+
     private fun refreshDashboard() {
         val ctx = context ?: return
         val model = SmartLearningEngine.getModelOrNull()
-        val stats = model?.getDashboardStats()
-        if (stats == null) {
+        if (model == null || !SmartLearningEngine.isInitialLoadFinished) {
             dashboardPref.summary = ctx.getString(R.string.ai_dashboard_initializing)
             byokConfigPref.summary = ctx.getString(R.string.ai_byok_not_configured_short)
             return
         }
+        val stats = model.getDashboardStats()
 
         val typoLine = if (stats.topTypoInsights.isEmpty()) {
             ctx.getString(R.string.ai_dashboard_typo_empty)
@@ -207,6 +274,129 @@ class AiSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance().ai) 
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    private fun promptExportPasswordAndCreateFile() {
+        val ctx = context ?: return
+        val pwdInput = buildPasswordDialogInput(ctx)
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.ai_export_backup)
+            .setView(pwdInput.first)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val chars = CharArray(pwdInput.second.length()).also {
+                    pwdInput.second.text?.getChars(0, it.size, it, 0)
+                }
+                pwdInput.second.text?.clear()
+                if (chars.size < 6) {
+                    chars.fill('\u0000')
+                    ctx.toast(R.string.ai_backup_password_too_short)
+                    return@setPositiveButton
+                }
+                pendingExportPassword?.fill('\u0000')
+                pendingExportPassword = chars
+                val dateTag = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+                exportDocumentLauncher.launch("fcitx5-ai-memory-$dateTag.fcai")
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun performEncryptedExport(uri: Uri, password: CharArray) {
+        val appCtx = context?.applicationContext ?: run {
+            password.fill('\u0000')
+            return
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    SmartLearningEngine.flushSync()
+                    val model = SmartLearningEngine.getModelOrNull() ?: return@withContext false
+                    val encryptedBytes = model.exportPortableBackup(password) ?: return@withContext false
+                    appCtx.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(encryptedBytes)
+                        out.flush()
+                    } != null
+                } catch (_: Exception) {
+                    false
+                } finally {
+                    password.fill('\u0000')
+                }
+            }
+            context?.toast(if (ok) R.string.ai_backup_export_done else R.string.ai_backup_export_failed)
+        }
+    }
+
+    private fun promptImportPasswordAndRestore(uri: Uri) {
+        val ctx = context ?: return
+        val pwdInput = buildPasswordDialogInput(ctx)
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.ai_import_backup)
+            .setView(pwdInput.first)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val chars = CharArray(pwdInput.second.length()).also {
+                    pwdInput.second.text?.getChars(0, it.size, it, 0)
+                }
+                pwdInput.second.text?.clear()
+                if (chars.isEmpty()) {
+                    ctx.toast(R.string.ai_backup_import_failed)
+                    return@setPositiveButton
+                }
+                performEncryptedImport(uri, chars)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun performEncryptedImport(uri: Uri, password: CharArray) {
+        val appCtx = context?.applicationContext ?: run {
+            password.fill('\u0000')
+            return
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    val model = SmartLearningEngine.getModelOrNull() ?: return@withContext false
+                    val bytes = appCtx.contentResolver.openInputStream(uri)?.use { ins ->
+                        val buf = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val r = ins.read(chunk)
+                            if (r <= 0) break
+                            total += r
+                            if (total > 4 * 1024 * 1024) return@use null // 4 MB safety cap
+                            buf.write(chunk, 0, r)
+                        }
+                        buf.toByteArray()
+                    } ?: return@withContext false
+                    model.importPortableBackup(bytes, password, mergeIntoExisting = true)
+                } catch (_: Exception) {
+                    false
+                } finally {
+                    password.fill('\u0000')
+                }
+            }
+            if (ok) {
+                refreshDashboard()
+                context?.toast(R.string.ai_backup_import_done)
+            } else {
+                context?.toast(R.string.ai_backup_import_failed)
+            }
+        }
+    }
+
+    private fun buildPasswordDialogInput(ctx: android.content.Context): Pair<LinearLayout, EditText> {
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(ctx.dp(22), ctx.dp(10), ctx.dp(22), 0)
+        }
+        val input = EditText(ctx).apply {
+            hint = ctx.getString(R.string.ai_backup_password_hint)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSingleLine = true
+        }
+        container.addView(input)
+        return container to input
     }
 
     private fun confirmWipeMemory() {
