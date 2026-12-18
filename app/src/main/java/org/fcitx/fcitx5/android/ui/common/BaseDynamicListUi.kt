@@ -30,7 +30,7 @@ import org.fcitx.fcitx5.android.utils.onPositiveButtonClick
 import org.fcitx.fcitx5.android.utils.str
 import splitties.dimensions.dp
 import splitties.resources.drawable
-import splitties.resources.styledColor
+import org.fcitx.fcitx5.android.utils.styledColor
 import splitties.views.backgroundColor
 import splitties.views.bottomPadding
 import splitties.views.dsl.constraintlayout.bottomOfParent
@@ -75,7 +75,7 @@ abstract class BaseDynamicListUi<T>(
 
     protected val fab = view(::FloatingActionButton) {
         imageDrawable = drawable(R.drawable.ic_baseline_plus_24)!!.apply {
-            setTint(styledColor(android.R.attr.colorForegroundInverse))
+            setTint(styledColor(com.google.android.material.R.attr.colorOnPrimaryContainer))
         }
     }
 

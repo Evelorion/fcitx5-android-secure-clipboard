@@ -46,7 +46,7 @@ import org.fcitx.fcitx5.android.databinding.ItemSecureHistoryBinding
 import org.fcitx.fcitx5.android.ui.securecapture.SecureUnlockGate
 import org.fcitx.fcitx5.android.utils.item
 import org.fcitx.fcitx5.android.utils.toast
-import splitties.resources.styledColor
+import org.fcitx.fcitx5.android.utils.styledColor
 import splitties.views.topPadding
 import timber.log.Timber
 import java.io.File

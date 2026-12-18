@@ -42,7 +42,7 @@ import org.fcitx.fcitx5.android.utils.isDarkMode
 import org.fcitx.fcitx5.android.utils.queryFileName
 import org.fcitx.fcitx5.android.utils.toast
 import splitties.dimensions.dp
-import splitties.resources.styledColor
+import org.fcitx.fcitx5.android.utils.styledColor
 import java.util.UUID
 
 class ThemeListFragment : Fragment() {

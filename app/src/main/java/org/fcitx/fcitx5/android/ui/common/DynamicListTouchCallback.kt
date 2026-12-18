@@ -16,7 +16,7 @@ import org.fcitx.fcitx5.android.R
 import splitties.dimensions.dp
 import splitties.resources.color
 import splitties.resources.drawable
-import splitties.resources.styledColor
+import org.fcitx.fcitx5.android.utils.styledColor
 import kotlin.math.absoluteValue
 
 open class DynamicListTouchCallback<T>(

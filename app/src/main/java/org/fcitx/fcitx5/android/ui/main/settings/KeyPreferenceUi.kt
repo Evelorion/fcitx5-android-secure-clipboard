@@ -16,8 +16,8 @@ import org.fcitx.fcitx5.android.core.KeySym
 import org.fcitx.fcitx5.android.input.FcitxInputMethodService
 import splitties.dimensions.dp
 import splitties.resources.drawable
-import splitties.resources.styledColor
-import splitties.resources.styledColorSL
+import org.fcitx.fcitx5.android.utils.styledColor
+import org.fcitx.fcitx5.android.utils.styledColorSL
 import splitties.resources.styledDrawable
 import splitties.views.dsl.constraintlayout.above
 import splitties.views.dsl.constraintlayout.after
