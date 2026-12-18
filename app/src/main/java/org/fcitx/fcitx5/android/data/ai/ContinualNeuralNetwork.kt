@@ -114,6 +114,9 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         private const val COMPLETE_REPLY_MIN_LIFT = 0.95f
         private const val PERSONAL_HABIT_BOOST = 0.55f
         private const val HARD_BYPASS_MARGIN = 1.05f
+        private const val MAX_PHONETIC_KEYS = 2048
+        private const val MAX_WORDS_PER_PHONETIC_KEY = 6
+        private const val MAX_PHON_AFFINITY = 2.45f
         private const val GRAD_CLIP = 3.5f
         private const val ADAGRAD_INIT = 0.025f
         private const val ADAGRAD_DECAY = 0.992f
@@ -134,15 +137,25 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         }
 
         /**
-         * Zero-allocation phonetic character n-gram hasher writing unique buckets directly into [outBuf].
-         * Returns the number of unique buckets written (0..16).
+         * Zero-allocation phonetic character n-gram + Jianpin initial-skeleton hasher writing unique
+         * buckets directly into [outBuf]. Bridges Full Pinyin ("chongqingxiaomian") and Jianpin
+         * ("cqxm" / "chqxm") directly inside the shared 16-D neural phonetic subword embedding space!
          */
         internal fun extractPhoneticBucketsInto(preeditAlpha: String, outBuf: IntArray): Int {
             if (preeditAlpha.isEmpty() || outBuf.isEmpty()) return 0
-            val len = min(preeditAlpha.length, 16)
+            val len = min(preeditAlpha.length, 20)
             val paddedLen = len + 2 // virtual '^' at 0, preedit[0..len-1] at 1..len, '$' at len+1
-            val maxOut = min(outBuf.size, 16)
+            val maxRawBuckets = min(outBuf.size, 16)
+            val maxTotalBuckets = min(outBuf.size, 24)
             var count = 0
+
+            fun addUniqueBucket(bucket: Int): Boolean {
+                for (m in 0 until count) {
+                    if (outBuf[m] == bucket) return false
+                }
+                outBuf[count++] = bucket
+                return true
+            }
 
             fun charAtVirtual(idx: Int): Int = when (idx) {
                 0 -> '^'.code
@@ -158,16 +171,44 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
                             h = (h xor charAtVirtual(i + k)) * 16777619
                         }
                         val bucket = (h ushr 1) and (PHON_BUCKETS - 1)
-                        var dup = false
-                        for (m in 0 until count) {
-                            if (outBuf[m] == bucket) {
-                                dup = true
-                                break
+                        addUniqueBucket(bucket)
+                        if (count >= maxRawBuckets) break
+                    }
+                }
+                if (count >= maxRawBuckets) break
+            }
+
+            // Append canonical syllable-initial skeleton buckets (e.g. "chongqingxiaomian" -> "#cqxm$")
+            // so Full Pinyin training directly updates the exact phonetic buckets queried by Jianpin!
+            if (count < maxTotalBuckets && preeditAlpha.length >= 2) {
+                val skel = PhoneticTypoMatcher.extractCanonicalInitialSkeleton(preeditAlpha)
+                if (skel.length >= 2) {
+                    val skelLen = min(skel.length, 10)
+                    // 1. Exact whole-skeleton bucket
+                    var fullH = -1840531527
+                    for (i in 0 until skelLen) {
+                        fullH = (fullH xor skel[i].code) * 16777619
+                    }
+                    addUniqueBucket((fullH ushr 1) and (PHON_BUCKETS - 1))
+
+                    // 2. Initial-skeleton bigrams & trigrams
+                    val sPad = skelLen + 2
+                    fun skelChar(idx: Int): Int = when (idx) {
+                        0 -> '#'.code
+                        sPad - 1 -> '$'.code
+                        else -> skel[idx - 1].code
+                    }
+                    for (n in 2..3) {
+                        if (count >= maxTotalBuckets) break
+                        if (sPad >= n) {
+                            for (i in 0..(sPad - n)) {
+                                var h = -1840531527
+                                for (k in 0 until n) {
+                                    h = (h xor skelChar(i + k)) * 16777619
+                                }
+                                addUniqueBucket((h ushr 1) and (PHON_BUCKETS - 1))
+                                if (count >= maxTotalBuckets) break
                             }
-                        }
-                        if (!dup) {
-                            outBuf[count++] = bucket
-                            if (count >= maxOut) return count
                         }
                     }
                 }
@@ -177,7 +218,7 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
 
         internal fun extractPhoneticBuckets(preeditAlpha: String): IntArray {
             if (preeditAlpha.isEmpty()) return IntArray(0)
-            val tmp = IntArray(16)
+            val tmp = IntArray(24)
             val n = extractPhoneticBucketsInto(preeditAlpha, tmp)
             return if (n == tmp.size) tmp else tmp.copyOf(n)
         }
@@ -212,7 +253,27 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
 
     // Pre-allocated scratch buffers (guarded by lock) to avoid per-keystroke allocations in prediction/scoring
     private val scratchOutVec = FloatArray(D_EMB)
-    private val scratchPhonBuckets = IntArray(16)
+    private val scratchPhonBuckets = IntArray(24)
+
+    internal class PhoneticWordEntry(
+        val wordId: Int,
+        var affinity: Float,
+        var lastStep: Int
+    )
+
+    private data class SavedPhoneticEntry(
+        val word: String,
+        val affinity: Float,
+        val lastStep: Int
+    )
+
+    // LRU-bounded personal phonetic -> word affinity memory (bridges Full Pinyin, Jianpin & deep candidate taps)
+    private val phoneticAffinities =
+        object : LinkedHashMap<String, MutableList<PhoneticWordEntry>>(256, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, MutableList<PhoneticWordEntry>>?
+            ): Boolean = size > MAX_PHONETIC_KEYS
+        }
 
     // === Learnable Neural Parameters (Flat Contiguous FloatArrays for CPU Cache Locality) ===
     // 1. Word & Character Compositional Embeddings
@@ -283,6 +344,7 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         vocabCharBuckets.fill(null)
         wordLastAccessStep.fill(0)
         wordUsageCount.fill(0)
+        phoneticAffinities.clear()
         adaptedAppBuckets.clear()
         totalTrainSteps = 0
         emaLoss = 0f
@@ -634,7 +696,9 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
     }
 
     /**
-     * Fast neural forward pass (< 0.05 ms) scoring and reranking Rime's candidates.
+     * Fast neural forward pass (< 0.05 ms) scoring and reranking Rime's candidates, combining
+     * 48-D contextual/app/phonetic neural query logits with learned Full-Pinyin & Jianpin
+     * personal phonetic-lexical affinities.
      */
     fun scoreCandidates(
         candidates: Array<CandidateWord>,
@@ -646,9 +710,178 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         val count = min(candidates.size, outNeuralLogits.size)
         if (count == 0) return
         val cache = forwardContextLocked(contextTokens, packageName, preeditAlpha)
-        for (i in 0 until count) {
-            outNeuralLogits[i] = scoreTargetLocked(cache.hQuery, candidates[i].text, scratchOutVec)
+        val directEntries = if (preeditAlpha.isNotEmpty()) phoneticAffinities[preeditAlpha] else null
+        val foldedEntries = if (
+            preeditAlpha.length >= 2 &&
+            preeditAlpha.none { it in "aeiouüv" }
+        ) {
+            val skel = PhoneticTypoMatcher.extractCanonicalInitialSkeleton(preeditAlpha)
+            if (skel.isNotEmpty() && skel != preeditAlpha) phoneticAffinities[skel] else null
+        } else {
+            null
         }
+
+        for (i in 0 until count) {
+            val word = candidates[i].text
+            var logit = scoreTargetLocked(cache.hQuery, word, scratchOutVec)
+            if (directEntries != null || foldedEntries != null) {
+                val wId = wordToId[word] ?: -1
+                if (wId >= 0) {
+                    var boost = 0f
+                    if (directEntries != null) {
+                        for ( idx in 0 until directEntries.size) {
+                            val e = directEntries[idx]
+                            if (e.wordId == wId && e.affinity > boost) boost = e.affinity
+                        }
+                    }
+                    if (foldedEntries != null) {
+                        for (idx in 0 until foldedEntries.size) {
+                            val e = foldedEntries[idx]
+                            if (e.wordId == wId && e.affinity > boost) boost = e.affinity
+                        }
+                    }
+                    logit += boost
+                }
+            }
+            outNeuralLogits[i] = logit
+        }
+    }
+
+    /**
+     * Records a personal phonetic -> word binding for both the exact Pinyin preedit AND its
+     * canonical Jianpin initial skeletons ("chong qing xiao mian" -> "chongqingxiaomian", "cqxm", "chqxm"),
+     * enabling instant Full-Pinyin -> Jianpin transfer and rapid deep-candidate promotion.
+     */
+    fun recordPhoneticHabit(
+        preeditRaw: String,
+        chosenWord: String,
+        bypassedTopWord: String? = null,
+        explicitSelectionDepth: Int = 0
+    ): Unit = synchronized(lock) {
+        val cleanChosen = chosenWord.trim()
+        if (!SmartLearningModel.isLearnableWord(cleanChosen)) return
+        val info = PhoneticTypoMatcher.analyzePreedit(preeditRaw)
+        val exactAlpha = info.normalizedAlpha
+        if (exactAlpha.isEmpty()) return
+
+        val chosenId = getOrAllocateWordIdLocked(cleanChosen, allowEvict = true)
+        if (chosenId < 0) return
+        val bypassedId = bypassedTopWord?.trim()
+            ?.takeIf { it.isNotEmpty() && it != cleanChosen }
+            ?.let { wordToId[it] }
+
+        val exactGain = when {
+            explicitSelectionDepth >= 4 -> 1.32f
+            explicitSelectionDepth >= 1 -> 1.05f
+            else -> 0.48f
+        }
+        updatePhoneticKeyLocked(exactAlpha, chosenId, exactGain, bypassedId)
+
+        var cjkChars = 0
+        for (ch in cleanChosen) {
+            if (ch.code in 0x4E00..0x9FFF) cjkChars++
+        }
+        val syllableCountMatches = (cjkChars == 0 || cjkChars == info.syllables.size)
+        if (info.syllables.size >= 2 && syllableCountMatches) {
+            val jianpinGain = when {
+                explicitSelectionDepth >= 4 -> 1.32f
+                explicitSelectionDepth >= 1 -> 1.05f
+                else -> 0.56f
+            }
+            val jp1 = info.jianpinInitials
+            if (jp1.length >= 2 && jp1 != exactAlpha) {
+                updatePhoneticKeyLocked(jp1, chosenId, jianpinGain, bypassedId)
+            }
+            val jpRetro = info.retroflexJianpinInitials
+            if (jpRetro.length >= 2 && jpRetro != exactAlpha && jpRetro != jp1) {
+                updatePhoneticKeyLocked(jpRetro, chosenId, jianpinGain, bypassedId)
+            }
+        }
+    }
+
+    private fun updatePhoneticKeyLocked(
+        key: String,
+        chosenId: Int,
+        gain: Float,
+        bypassedId: Int?
+    ) {
+        if (key.isEmpty() || key.length > 28) return
+        val list = phoneticAffinities.getOrPut(key) { ArrayList(4) }
+        if (bypassedId != null && bypassedId >= 0 && bypassedId != chosenId) {
+            val it = list.iterator()
+            while (it.hasNext()) {
+                val entry = it.next()
+                if (entry.wordId == bypassedId) {
+                    entry.affinity = (entry.affinity - 0.75f).coerceAtLeast(0f)
+                    if (entry.affinity <= 0.02f) it.remove()
+                    break
+                }
+            }
+        }
+        var found: PhoneticWordEntry? = null
+        for (i in 0 until list.size) {
+            if (list[i].wordId == chosenId) {
+                found = list[i]
+                break
+            }
+        }
+        if (found != null) {
+            found.affinity = min(MAX_PHON_AFFINITY, found.affinity + gain)
+            found.lastStep = totalTrainSteps
+        } else {
+            if (list.size >= MAX_WORDS_PER_PHONETIC_KEY) {
+                var minIdx = 0
+                var minScore = Float.MAX_VALUE
+                for (i in 0 until list.size) {
+                    val s = list[i].affinity + (list[i].lastStep.toFloat() * 1e-6f)
+                    if (s < minScore) {
+                        minScore = s
+                        minIdx = i
+                    }
+                }
+                list.removeAt(minIdx)
+            }
+            list.add(PhoneticWordEntry(chosenId, min(MAX_PHON_AFFINITY, gain), totalTrainSteps))
+        }
+    }
+
+    /**
+     * Checks in < 2 µs whether the user has any strongly learned personal word for [preeditRaw]
+     * (via Full Pinyin or Jianpin) that is NOT present in Rime's initial [seenCandidates] batch,
+     * signaling that a targeted deep Rime lookup (`64..255`) should rescue it!
+     */
+    fun hasUnseenLearnedCandidateForPreedit(
+        preeditRaw: String,
+        seenCandidates: Array<CandidateWord>,
+        minAffinity: Float = 0.85f
+    ): Boolean = synchronized(lock) {
+        val info = PhoneticTypoMatcher.analyzePreedit(preeditRaw)
+        val alpha = info.normalizedAlpha
+        if (alpha.isEmpty()) return false
+
+        fun hasMissingIn(entries: List<PhoneticWordEntry>?): Boolean {
+            if (entries.isNullOrEmpty()) return false
+            for (e in entries) {
+                if (e.affinity < minAffinity) continue
+                if (e.wordId !in 0 until idToWord.size) continue
+                val targetWord = idToWord[e.wordId]
+                var alreadySeen = false
+                for (c in seenCandidates) {
+                    if (c.text == targetWord) {
+                        alreadySeen = true
+                        break
+                    }
+                }
+                if (!alreadySeen) return true
+            }
+            return false
+        }
+
+        if (hasMissingIn(phoneticAffinities[alpha])) return true
+        if (!info.hasFullVowelSyllable && info.jianpinInitials.isNotEmpty() && info.jianpinInitials != alpha) {
+            if (hasMissingIn(phoneticAffinities[info.jianpinInitials])) return true
+        }
+        false
     }
 
     /**
@@ -801,7 +1034,9 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         onScreenNegatives: List<String> = emptyList(),
         bypassedTopWord: String? = null,
         baseLr: Float = 0.14f,
-        negativeSampleCount: Int = 6
+        negativeSampleCount: Int = 6,
+        allowCrossLengthBypass: Boolean = false,
+        incrementUsage: Boolean = true
     ): Float = synchronized(lock) {
         val cleanChosen = chosenWord.trim()
         if (!SmartLearningModel.isLearnableWord(cleanChosen)) return 0f
@@ -809,7 +1044,9 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         totalTrainSteps++
         val chosenId = getOrAllocateWordIdLocked(cleanChosen, allowEvict = true)
         if (chosenId < 0) return 0f
-        wordUsageCount[chosenId] = min(wordUsageCount[chosenId] + 1, 100_000)
+        if (incrementUsage) {
+            wordUsageCount[chosenId] = min(wordUsageCount[chosenId] + 1, 100_000)
+        }
         wordLastAccessStep[chosenId] = totalTrainSteps
         if (!packageName.isNullOrBlank()) {
             adaptedAppBuckets.add(appBucket(packageName))
@@ -835,8 +1072,10 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         isBypassedFlag.add(false)
 
         val cleanBypassed = bypassedTopWord?.trim()?.takeIf {
-            it.isNotEmpty() && it != cleanChosen &&
-                it.codePointCount(0, it.length) == cleanChosen.codePointCount(0, cleanChosen.length)
+            it.isNotEmpty() && it != cleanChosen && SmartLearningModel.isLearnableWord(it) && (
+                allowCrossLengthBypass ||
+                    it.codePointCount(0, it.length) <= cleanChosen.codePointCount(0, cleanChosen.length)
+                )
         }
         if (cleanBypassed != null) {
             getOrAllocateWordIdLocked(cleanBypassed, allowEvict = true)
@@ -1375,7 +1614,7 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
     // === Binary Int8 Quantized Serialization for EncryptedAiMemoryVault ===
 
     fun writeQuantizedCheckpoint(out: DataOutputStream) = synchronized(lock) {
-        out.writeInt(CHECKPOINT_FORMAT_V1)
+        out.writeInt(CHECKPOINT_FORMAT_V2)
         out.writeInt(totalTrainSteps)
         out.writeFloat(emaLoss)
         out.writeInt(adaptedAppBuckets.size)
@@ -1408,6 +1647,25 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         writeFloatArray(out, posAttn)
         writeFloatArray(out, uAttn)
         writeFloatArray(out, eBos)
+
+        // V2 tail: persist word-String-keyed personal phonetic & Jianpin associations
+        val validPhonEntries = ArrayList<Pair<String, List<PhoneticWordEntry>>>(phoneticAffinities.size)
+        for ((k, entries) in phoneticAffinities) {
+            val active = entries.filter { it.wordId in 0 until vCount && it.affinity > 0.02f }
+            if (k.isNotEmpty() && active.isNotEmpty()) {
+                validPhonEntries.add(k to active)
+            }
+        }
+        out.writeInt(validPhonEntries.size)
+        for ((k, active) in validPhonEntries) {
+            out.writeUTF(k)
+            out.writeInt(active.size)
+            for (e in active) {
+                out.writeUTF(idToWord[e.wordId])
+                out.writeFloat(e.affinity)
+                out.writeInt(e.lastStep)
+            }
+        }
     }
 
     private data class DecodedCheckpoint(
@@ -1434,12 +1692,13 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         val qWAttn: Int8Quantizer.QuantizedMatrix,
         val posAttnArr: FloatArray,
         val uAttnArr: FloatArray,
-        val eBosArr: FloatArray
+        val eBosArr: FloatArray,
+        val phoneticTable: Map<String, List<SavedPhoneticEntry>>
     )
 
     private fun decodeCheckpointStream(inp: DataInputStream): DecodedCheckpoint? {
         val fmt = inp.readInt()
-        if (fmt != CHECKPOINT_FORMAT_V1) return null
+        if (fmt != CHECKPOINT_FORMAT_V1 && fmt != CHECKPOINT_FORMAT_V2) return null
         val steps = inp.readInt().coerceAtLeast(0)
         val loss = inp.readFloat().let { if (it.isNaN() || it.isInfinite()) 0f else it }
         val abCount = inp.readInt().coerceIn(0, APP_BUCKETS)
@@ -1476,6 +1735,32 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         val uAttnArr = readFloatArrayRaw(inp)
         val eBosArr = readFloatArrayRaw(inp)
 
+        val phonMap = if (fmt == CHECKPOINT_FORMAT_V2) {
+            val keyCount = inp.readInt().coerceIn(0, MAX_PHONETIC_KEYS * 2)
+            val map = LinkedHashMap<String, List<SavedPhoneticEntry>>(min(keyCount, MAX_PHONETIC_KEYS))
+            repeat(keyCount) {
+                val key = inp.readUTF()
+                val eCount = inp.readInt().coerceIn(0, MAX_WORDS_PER_PHONETIC_KEY * 2)
+                val list = ArrayList<SavedPhoneticEntry>(eCount)
+                repeat(eCount) {
+                    val w = inp.readUTF()
+                    val aff = inp.readFloat().let {
+                        if (it.isNaN() || it.isInfinite()) 0f else it.coerceIn(0f, MAX_PHON_AFFINITY)
+                    }
+                    val step = inp.readInt().coerceAtLeast(0)
+                    if (w.isNotEmpty() && aff > 0.02f) {
+                        list.add(SavedPhoneticEntry(w, aff, step))
+                    }
+                }
+                if (key.isNotEmpty() && key.length <= 28 && list.isNotEmpty()) {
+                    map[key] = list
+                }
+            }
+            map
+        } else {
+            emptyMap()
+        }
+
         return DecodedCheckpoint(
             steps = steps,
             loss = loss,
@@ -1500,7 +1785,8 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
             qWAttn = qWAttn,
             posAttnArr = posAttnArr,
             uAttnArr = uAttnArr,
-            eBosArr = eBosArr
+            eBosArr = eBosArr,
+            phoneticTable = phonMap
         )
     }
 
@@ -1592,6 +1878,7 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
                 System.arraycopy(eOutWord, destOff, eOutWordPrior, destOff, D_EMB)
             }
         }
+        mergeSavedPhoneticTableLocked(snap.phoneticTable)
         true
     }
 
@@ -1673,7 +1960,25 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
                 g2OutWord[targetId] = warmG2
             }
         }
+        mergeSavedPhoneticTableLocked(snap.phoneticTable)
         return true
+    }
+
+    private fun mergeSavedPhoneticTableLocked(saved: Map<String, List<SavedPhoneticEntry>>) {
+        if (saved.isEmpty()) return
+        for ((key, entries) in saved) {
+            if (key.isEmpty() || key.length > 28) continue
+            for (se in entries) {
+                val wId = wordToId[se.word] ?: if (SmartLearningModel.isLearnableWord(se.word)) {
+                    getOrAllocateWordIdLocked(se.word, allowEvict = true)
+                } else {
+                    -1
+                }
+                if (wId >= 0) {
+                    updatePhoneticKeyLocked(key, wId, se.affinity, bypassedId = null)
+                }
+            }
+        }
     }
 
     private fun writeQuantizedMatrix(out: DataOutputStream, flat: FloatArray, rows: Int, cols: Int) {
@@ -1749,6 +2054,14 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
         }
         val oldWord = idToWord[victimId]
         wordToId.remove(oldWord)
+        if (phoneticAffinities.isNotEmpty()) {
+            val mapIt = phoneticAffinities.entries.iterator()
+            while (mapIt.hasNext()) {
+                val list = mapIt.next().value
+                list.removeAll { it.wordId == victimId }
+                if (list.isEmpty()) mapIt.remove()
+            }
+        }
         wordToId[word] = victimId
         idToWord[victimId] = word
         vocabCharBuckets[victimId] = extractCharBuckets(word)
@@ -1962,4 +2275,5 @@ class ContinualNeuralNetwork(seed: Int = 20261218) {
     }
 
     private val CHECKPOINT_FORMAT_V1 = 0x4E4E5631 // "NNV1"
+    private val CHECKPOINT_FORMAT_V2 = 0x4E4E5632 // "NNV2"
 }

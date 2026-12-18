@@ -99,8 +99,9 @@ public:
             const auto &bulk = list->toBulk();
             if (bulk) {
                 total = bulk->totalSize();
-                // limit candidate count to 16 (for paging)
-                const int limit = total < 0 ? 16 : std::min(total, 16);
+                // Fetch up to 64 initial candidates so on-device neural reranking covers deep Jianpin & homophone pages
+                static constexpr int kInitialBulkLimit = 64;
+                const int limit = total < 0 ? kInitialBulkLimit : std::min(total, kInitialBulkLimit);
                 for (int i = 0; i < limit; i++) {
                     try {
                         // maybe unnecessary; I don't see anywhere using `CandidateWord::setPlaceHolder`

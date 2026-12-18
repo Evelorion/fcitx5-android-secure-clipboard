@@ -11,11 +11,14 @@ import android.graphics.drawable.shapes.RectShape
 import android.os.SystemClock
 import android.view.inputmethod.EditorInfo
 import androidx.core.view.updateLayoutParams
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.flexbox.FlexboxLayoutManager
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.core.CapabilityFlags
 import org.fcitx.fcitx5.android.core.CandidateWord
@@ -48,6 +51,7 @@ import org.fcitx.fcitx5.android.input.wm.InputWindowManager
 import org.mechdancer.dependency.manager.must
 import splitties.dimensions.dp
 import kotlin.math.max
+import kotlin.math.min
 
 class HorizontalCandidateComponent :
     UniqueViewComponent<HorizontalCandidateComponent, RecyclerView>(), InputBroadcastReceiver {
@@ -71,6 +75,8 @@ class HorizontalCandidateComponent :
     private var pendingPredictions: List<String> = emptyList()
     private var pendingPredictionsAtMs: Long = 0L
     private var latestRerankResult: RerankResult = RerankResult(emptyArray(), IntArray(0))
+    private var candidateUpdateGeneration: Int = 0
+    private var deepRecallJob: Job? = null
 
     val hasActivePendingPredictions: Boolean
         get() = pendingPredictions.isNotEmpty() &&
@@ -166,8 +172,9 @@ class HorizontalCandidateComponent :
                             dismissPredictions()
                         }
                     } else {
+                        val displayPos = holder.bindingAdapterPosition
                         SmartLearningEngine.onCandidateExplicitlyTapped(
-                            displayPosition = holder.bindingAdapterPosition,
+                            displayPosition = if (displayPos > 0) max(displayPos, holder.idx) else 0,
                             chosenText = holder.candidate.text,
                             displayedTopText = candidates.firstOrNull()?.text
                         )
@@ -319,6 +326,9 @@ class HorizontalCandidateComponent :
 
     fun showPredictions(words: List<String>) {
         view.removeCallbacks(stalePredictionCleanupRunnable)
+        candidateUpdateGeneration++
+        deepRecallJob?.cancel()
+        deepRecallJob = null
         if (words.isEmpty()) {
             dismissPredictions()
             return
@@ -358,6 +368,9 @@ class HorizontalCandidateComponent :
 
     fun dismissPredictions() {
         view.removeCallbacks(stalePredictionCleanupRunnable)
+        candidateUpdateGeneration++
+        deepRecallJob?.cancel()
+        deepRecallJob = null
         pendingPredictions = emptyList()
         pendingPredictionsAtMs = 0L
         if (!isPredictionMode) return
@@ -370,6 +383,10 @@ class HorizontalCandidateComponent :
 
     override fun onCandidateUpdate(data: FcitxEvent.CandidateListEvent.Data) {
         view.removeCallbacks(stalePredictionCleanupRunnable)
+        candidateUpdateGeneration++
+        deepRecallJob?.cancel()
+        deepRecallJob = null
+
         val rawCandidates = data.candidates
         val total = data.total
         hasRealRimeCandidates = rawCandidates.isNotEmpty()
@@ -394,9 +411,54 @@ class HorizontalCandidateComponent :
         pendingPredictionsAtMs = 0L
         isPredictionMode = false
         val reranked = SmartLearningEngine.rerankCandidates(rawCandidates)
+        applyRerankedCandidates(reranked, total)
+
+        // Targeted Deep Personal Candidate Recall: if the user has a learned word for this exact
+        // Pinyin or Jianpin that Rime buried deeper than the initial 64-candidate batch, fetch up
+        // to index 255 asynchronously and promote it directly to #0!
+        if ((total < 0 || total > rawCandidates.size) &&
+            rawCandidates.size >= HORIZONTAL_BAR_MAX_ITEMS &&
+            SmartLearningEngine.hasUnseenLearnedCandidate(rawCandidates)
+        ) {
+            val expectedGen = candidateUpdateGeneration
+            val expectedPreedit = SmartLearningEngine.peekLivePreedit()
+            deepRecallJob = service.lifecycleScope.launch {
+                val extra = runCatching {
+                    fcitx.runOnReady { getCandidates(rawCandidates.size, DEEP_RECALL_EXTRA_LIMIT) }
+                }.getOrDefault(emptyArray())
+                if (extra.isNotEmpty() &&
+                    expectedGen == candidateUpdateGeneration &&
+                    !isPredictionMode &&
+                    hasRealRimeCandidates &&
+                    SmartLearningEngine.peekLivePreedit() == expectedPreedit
+                ) {
+                    val combined = rawCandidates + extra
+                    val resolvedTotal = if (total < 0 && extra.size < DEEP_RECALL_EXTRA_LIMIT) {
+                        combined.size
+                    } else {
+                        total
+                    }
+                    val deepReranked = SmartLearningEngine.rerankCandidates(combined)
+                    applyRerankedCandidates(deepReranked, resolvedTotal)
+                }
+            }
+        }
+    }
+
+    private fun applyRerankedCandidates(reranked: RerankResult, total: Int) {
         latestRerankResult = reranked
         topPromotedNativeIndex = reranked.topNativeIndex
-        val candidates = reranked.words
+        val barSize = min(reranked.words.size, HORIZONTAL_BAR_MAX_ITEMS)
+        val barCandidates = if (barSize == reranked.words.size) {
+            reranked.words
+        } else {
+            reranked.words.copyOfRange(0, barSize)
+        }
+        val barNativeIndices = if (barSize == reranked.nativeIndices.size) {
+            reranked.nativeIndices
+        } else {
+            reranked.nativeIndices.copyOfRange(0, barSize)
+        }
         val maxSpanCount = maxSpanCountPref.getValue()
         when (fillStyle) {
             NeverFillWidth -> {
@@ -406,9 +468,9 @@ class HorizontalCandidateComponent :
             }
             AutoFillWidth -> {
                 layoutMinWidth = view.width / maxSpanCount - dividerDrawable.intrinsicWidth
-                layoutFlexGrow = if (candidates.size < maxSpanCount) 0f else 1f
+                layoutFlexGrow = if (barCandidates.size < maxSpanCount) 0f else 1f
                 // [^1] total candidates count < maxSpanCount
-                secondLayoutPassNeeded = candidates.size < maxSpanCount
+                secondLayoutPassNeeded = barCandidates.size < maxSpanCount
                 secondLayoutPassDone = false
             }
             AlwaysFillWidth -> {
@@ -418,14 +480,16 @@ class HorizontalCandidateComponent :
             }
         }
         adapter.updateCandidatesWithMapping(
-            data = candidates,
+            data = barCandidates,
             total = total,
-            nativeIndices = reranked.nativeIndices,
+            nativeIndices = barNativeIndices,
             predictionMode = false
         )
     }
 
     companion object {
         private const val PENDING_PREDICTION_TTL_MS = 450L
+        private const val HORIZONTAL_BAR_MAX_ITEMS = 16
+        private const val DEEP_RECALL_EXTRA_LIMIT = 192
     }
 }

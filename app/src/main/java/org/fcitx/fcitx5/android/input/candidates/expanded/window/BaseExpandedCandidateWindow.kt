@@ -182,8 +182,14 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>> :
 
     fun bindCandidateUiViewHolder(holder: CandidateViewHolder) {
         holder.itemView.setOnClickListener {
+            val gridPos = holder.bindingAdapterPosition
+            val effectiveDisplayPos = if (gridPos >= 0) {
+                maxOf(1, gridPos + adapter.offset, holder.idx)
+            } else {
+                maxOf(1, adapter.offset, holder.idx)
+            }
             SmartLearningEngine.onCandidateExplicitlyTapped(
-                displayPosition = 1,
+                displayPosition = effectiveDisplayPos,
                 chosenText = holder.candidate.text,
                 displayedTopText = horizontalCandidate.adapter.candidates.firstOrNull()?.text
             )

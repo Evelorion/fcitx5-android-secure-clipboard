@@ -106,10 +106,50 @@ class SmartLearningModel(
     private val vault: EncryptedAiMemoryVault
 ) {
     companion object {
-        private const val RERANK_WINDOW = 16
+        private const val RERANK_WINDOW = 256
         private const val ZIPF_RANK_PRIOR_BETA = 0.46f
         private const val TOP_OVERTAKE_MARGIN = 0.30f
         private const val MAX_TYPO_PAIRS = 128
+
+        private const val CLAUSE_GRAMMAR_SINGLE_CHARS =
+            "我你他她它这那哪谁什怎几多的了地得着过个把被给在去来想看吃喝说做打买拿发找用有" +
+                "是没有不未别莫也就还都很太和跟与同或但而却因所如若虽比从到向往对为按让叫使请再又才刚只" +
+                "吧吗呢啊呀嘛哦噢喔哈啦呗呐哇嗯哼唉"
+
+        private val CLAUSE_FUNCTION_WORDS: Set<String> = setOf(
+            "我们", "你们", "他们", "她们", "它们", "自己", "大家", "这个", "那个", "这些", "那些",
+            "今天", "明天", "昨天", "现在", "刚才", "马上", "已经", "正在", "最近", "晚上", "早上", "中午", "下午",
+            "因为", "所以", "虽然", "但是", "不过", "其实", "如果", "或者", "还是", "而且", "然后",
+            "可以", "能够", "需要", "应该", "可能", "一定", "非常", "特别", "比较", "有点", "不用", "不要", "不能", "没有"
+        )
+
+        internal fun countCjkCodePoints(s: String): Int {
+            var count = 0
+            for (ch in s) {
+                if (ch.code in 0x4E00..0x9FFF) count++
+            }
+            return count
+        }
+
+        internal fun looksLikeCompoundPhraseCandidate(
+            targetText: String,
+            segmentedTokens: List<String>,
+            syllableCount: Int
+        ): Boolean {
+            if (segmentedTokens.size <= 1) return true
+            val cjkLen = countCjkCodePoints(targetText)
+            if (cjkLen !in 2..5 || cjkLen != targetText.length) return false
+            if (syllableCount > 0 && syllableCount != cjkLen) return false
+            for (tok in segmentedTokens) {
+                if (tok.length == 1 && CLAUSE_GRAMMAR_SINGLE_CHARS.indexOf(tok[0]) >= 0) {
+                    return false
+                }
+                if (tok in CLAUSE_FUNCTION_WORDS) {
+                    return false
+                }
+            }
+            return true
+        }
 
         fun isLearnableWord(raw: String): Boolean {
             val word = raw.trim()
@@ -300,6 +340,10 @@ class SmartLearningModel(
     /**
      * Trains the continual neural network on a committed word or full-sentence clause, returning
      * the updated rolling context window (up to 4 tokens).
+     *
+     * Automatically bridges Full Pinyin -> Jianpin (syllable initials) in both neural phonetic
+     * subword space and personal phonetic-lexical affinity space, and amplifies explicit deep
+     * candidate selections so bottom candidates promote rapidly within 1-2 taps.
      */
     fun trainOnCommittedClause(
         committedRaw: String,
@@ -309,45 +353,117 @@ class SmartLearningModel(
         abortedTypoPreeditRaw: String = "",
         onScreenCandidates: List<String> = emptyList(),
         bypassedTopWord: String? = null,
+        explicitSelectionDepth: Int = 0,
+        preeditConsumedCompletely: Boolean = true,
         enableTypoAdaptive: Boolean = true,
         canLearn: Boolean = true
     ): List<String> {
         val text = committedRaw.trim()
         if (!isLearnableWord(text)) return contextWindow
 
-        val tokens = ChineseClauseTokenizer.segmentCommittedClause(text) { isKnownDynamicWord(it) }
-            .filter { isLearnableWord(it) }
-            .ifEmpty { listOf(text) }
-
         val rolling = ArrayList<String>(contextWindow.takeLast(ContinualNeuralNetwork.MAX_CTX_WINDOW))
-        val preeditAlpha = PhoneticTypoMatcher.analyzePreedit(committedPreeditRaw).normalizedAlpha
+        val preeditInfo = PhoneticTypoMatcher.analyzePreedit(committedPreeditRaw)
 
-        for (i in tokens.indices) {
-            val tok = tokens[i]
-            if (canLearn) {
-                val isSingleAtomic = (tokens.size == 1)
-                val tokPreedit = if (isSingleAtomic) preeditAlpha else ""
-                val distractors = if (isSingleAtomic) {
-                    onScreenCandidates.filter { it != tok }
-                } else {
-                    emptyList()
+        // Separate any leading CJK segments that Rime already converted inside a multi-part composition
+        // (e.g. preedit "去吃chong qing xiao mian" -> prefix "去吃", active phonetic target "重庆小面")
+        val cjkPrefix = preeditInfo.committedCjkPrefix
+        val hasAlignedPrefix = cjkPrefix.isNotEmpty() &&
+            text.startsWith(cjkPrefix) &&
+            text.length > cjkPrefix.length
+        val prefixText = if (hasAlignedPrefix) cjkPrefix else ""
+        val targetText = if (hasAlignedPrefix) text.substring(cjkPrefix.length) else text
+
+        if (prefixText.isNotEmpty() && isLearnableWord(prefixText)) {
+            val prefixTokens = ChineseClauseTokenizer.segmentCommittedClause(prefixText) { isKnownDynamicWord(it) }
+                .filter { isLearnableWord(it) }
+                .ifEmpty { listOf(prefixText) }
+            for (pt in prefixTokens) {
+                if (canLearn) {
+                    neuralNet.trainContinualStep(
+                        contextTokens = rolling,
+                        chosenWord = pt,
+                        packageName = packageName,
+                        preeditAlpha = ""
+                    )
+                    dirty = true
                 }
-                val bypassed = if (isSingleAtomic) bypassedTopWord else null
+                rolling.add(pt)
+                if (rolling.size > ContinualNeuralNetwork.MAX_CTX_WINDOW) rolling.removeAt(0)
+            }
+        }
 
+        if (!isLearnableWord(targetText)) return rolling
+
+        val targetTokens = ChineseClauseTokenizer.segmentCommittedClause(targetText) { isKnownDynamicWord(it) }
+            .filter { isLearnableWord(it) }
+            .ifEmpty { listOf(targetText) }
+
+        val targetPreeditRaw = if (preeditInfo.syllables.isNotEmpty()) {
+            preeditInfo.syllables.joinToString(" ")
+        } else {
+            preeditInfo.normalizedAlpha
+        }
+        val preeditAlpha = preeditInfo.normalizedAlpha
+        val targetCjkLen = countCjkCodePoints(targetText)
+
+        val treatAsAtomicCandidate = targetTokens.size == 1 ||
+            explicitSelectionDepth > 0 ||
+            bypassedTopWord != null ||
+            looksLikeCompoundPhraseCandidate(targetText, targetTokens, preeditInfo.syllables.size)
+
+        if (treatAsAtomicCandidate) {
+            if (canLearn) {
+                val distractors = onScreenCandidates.filter { it != targetText }
+                val stepLr = when {
+                    explicitSelectionDepth >= 4 -> 0.19f
+                    explicitSelectionDepth >= 1 -> 0.16f
+                    else -> 0.14f
+                }
                 neuralNet.trainContinualStep(
                     contextTokens = rolling,
-                    chosenWord = tok,
+                    chosenWord = targetText,
                     packageName = packageName,
-                    preeditAlpha = tokPreedit,
+                    preeditAlpha = preeditAlpha,
                     onScreenNegatives = distractors,
-                    bypassedTopWord = bypassed
+                    bypassedTopWord = bypassedTopWord,
+                    baseLr = stepLr,
+                    allowCrossLengthBypass = preeditConsumedCompletely || explicitSelectionDepth > 0,
+                    incrementUsage = true
                 )
 
-                // If user self-corrected a fuzzy pinyin or adjacent-key slip, train the phonetic
-                // subword encoder directly on (abortedPreedit -> intendedWord) via backprop!
-                if (isSingleAtomic && enableTypoAdaptive &&
-                    abortedTypoPreeditRaw.isNotEmpty() && preeditAlpha.isNotEmpty()
-                ) {
+                if (preeditAlpha.isNotEmpty()) {
+                    neuralNet.recordPhoneticHabit(
+                        preeditRaw = targetPreeditRaw,
+                        chosenWord = targetText,
+                        bypassedTopWord = bypassedTopWord,
+                        explicitSelectionDepth = explicitSelectionDepth
+                    )
+
+                    // Continual Full-Pinyin -> Jianpin neural phonetic transfer pass
+                    val jp = preeditInfo.jianpinInitials
+                    val syllableMatchesWord = (targetCjkLen == 0 || targetCjkLen == preeditInfo.syllables.size)
+                    if (preeditInfo.hasFullVowelSyllable &&
+                        jp.length >= 2 &&
+                        jp != preeditAlpha &&
+                        syllableMatchesWord
+                    ) {
+                        neuralNet.trainContinualStep(
+                            contextTokens = rolling,
+                            chosenWord = targetText,
+                            packageName = packageName,
+                            preeditAlpha = jp,
+                            onScreenNegatives = distractors,
+                            bypassedTopWord = bypassedTopWord,
+                            baseLr = 0.11f,
+                            negativeSampleCount = 4,
+                            allowCrossLengthBypass = true,
+                            incrementUsage = false
+                        )
+                    }
+                }
+
+                // Self-corrected fuzzy pinyin or adjacent-key slip adaptation
+                if (enableTypoAdaptive && abortedTypoPreeditRaw.isNotEmpty() && preeditAlpha.isNotEmpty()) {
                     val abortedAlpha = PhoneticTypoMatcher.analyzePreedit(abortedTypoPreeditRaw).normalizedAlpha
                     val tag = PhoneticTypoMatcher.classifyCorrection(abortedAlpha, preeditAlpha)
                     if (tag != null) {
@@ -359,13 +475,79 @@ class SmartLearningModel(
                         }
                         neuralNet.trainContinualStep(
                             contextTokens = rolling,
-                            chosenWord = tok,
+                            chosenWord = targetText,
                             packageName = packageName,
                             preeditAlpha = abortedAlpha,
                             onScreenNegatives = distractors,
                             baseLr = 0.16f,
-                            negativeSampleCount = 4
+                            negativeSampleCount = 4,
+                            incrementUsage = false
                         )
+                    }
+                }
+                dirty = true
+            }
+            rolling.add(targetText)
+            if (rolling.size > ContinualNeuralNetwork.MAX_CTX_WINDOW) {
+                rolling.removeAt(0)
+            }
+            return rolling
+        }
+
+        // Multi-token clause commit (e.g. "今天去吃重庆小面" with "jin tian qu chi chong qing xiao mian"):
+        // align syllables 1-to-1 with each token when total CJK length matches syllable count!
+        var totalClauseCjk = 0
+        var allPureCjk = true
+        for (tok in targetTokens) {
+            val len = countCjkCodePoints(tok)
+            if (len != tok.length || len <= 0) {
+                allPureCjk = false
+                break
+            }
+            totalClauseCjk += len
+        }
+        val alignSyllables = allPureCjk && totalClauseCjk == preeditInfo.syllables.size
+        var sylOffset = 0
+
+        for (i in targetTokens.indices) {
+            val tok = targetTokens[i]
+            val tokLen = tok.length
+            val tokSyllables = if (alignSyllables) {
+                preeditInfo.syllables.subList(sylOffset, sylOffset + tokLen)
+            } else {
+                emptyList()
+            }
+            if (alignSyllables) sylOffset += tokLen
+
+            if (canLearn) {
+                val tokAlpha = if (tokSyllables.isNotEmpty()) tokSyllables.joinToString("") else ""
+                neuralNet.trainContinualStep(
+                    contextTokens = rolling,
+                    chosenWord = tok,
+                    packageName = packageName,
+                    preeditAlpha = tokAlpha
+                )
+                if (tokSyllables.isNotEmpty()) {
+                    val tokPreeditStr = tokSyllables.joinToString(" ")
+                    neuralNet.recordPhoneticHabit(
+                        preeditRaw = tokPreeditStr,
+                        chosenWord = tok
+                    )
+                    if (tokSyllables.size >= 2 && tokSyllables.any { s -> s.any { it in "aeiouüv" } }) {
+                        val tokJp = buildString(tokSyllables.size) {
+                            for (s in tokSyllables) append(s[0])
+                        }
+                        if (tokJp != tokAlpha) {
+                            neuralNet.trainContinualStep(
+                                contextTokens = rolling,
+                                chosenWord = tok,
+                                packageName = packageName,
+                                preeditAlpha = tokJp,
+                                baseLr = 0.10f,
+                                negativeSampleCount = 3,
+                                incrementUsage = false
+                            )
+                        }
                     }
                 }
                 dirty = true
@@ -379,7 +561,7 @@ class SmartLearningModel(
     }
 
     /**
-     * Neural Contextual Candidate Reranker (< 0.10 ms forward pass).
+     * Neural Contextual Candidate Reranker (< 0.10 ms forward pass across up to 256 candidates).
      */
     fun rerankCandidates(
         candidates: Array<CandidateWord>,
@@ -397,7 +579,16 @@ class SmartLearningModel(
             candidates[i].text.codePointCount(0, candidates[i].text.length)
         }
         val topCodePoints = candLengths[0]
-        val preeditAlpha = PhoneticTypoMatcher.analyzePreedit(preeditRaw).normalizedAlpha
+        val preeditInfo = PhoneticTypoMatcher.analyzePreedit(preeditRaw)
+        val preeditAlpha = preeditInfo.normalizedAlpha
+        // Protect multi-syllable inputs (e.g. "ce shi jie kou" -> min 4 syllables, "jiekou" -> min 2)
+        // from partial 1-char truncation, while allowing genuine 1-syllable homophones (e.g. "xian" -> min 1)
+        // or longer Jianpin matches ("cqxm" -> 4 chars over 2-char #0 "重庆") to promote cleanly!
+        val requiredFullSpan = if (preeditInfo.minCompleteSyllables > 0) {
+            min(topCodePoints, preeditInfo.minCompleteSyllables)
+        } else {
+            topCodePoints
+        }
         val effectivePkg = if (enableAppContext) packageName else null
 
         val neuralLogits = FloatArray(window)
@@ -411,15 +602,20 @@ class SmartLearningModel(
 
         val scores = FloatArray(window)
         for (i in 0 until window) {
-            val rankPrior = -ZIPF_RANK_PRIOR_BETA * ln(1f + i.toFloat())
+            val effectiveRank = if (i <= 10) {
+                i.toFloat()
+            } else {
+                10f + 2.5f * ln(1f + (i - 10).toFloat())
+            }
+            val rankPrior = -ZIPF_RANK_PRIOR_BETA * ln(1f + effectiveRank)
             scores[i] = rankPrior + neuralLogits[i]
         }
 
         val boxedOrder = Array(window) { it }
         boxedOrder.sortWith { a, b ->
-            val aFullSpan = candLengths[a] >= topCodePoints
-            val bFullSpan = candLengths[b] >= topCodePoints
-            if (aFullSpan != bFullSpan && (a == 0 || b == 0 || topCodePoints >= 2)) {
+            val aFullSpan = candLengths[a] >= requiredFullSpan
+            val bFullSpan = candLengths[b] >= requiredFullSpan
+            if (aFullSpan != bFullSpan && (a == 0 || b == 0 || requiredFullSpan >= 2)) {
                 if (aFullSpan) -1 else 1
             } else {
                 val cmp = scores[b].compareTo(scores[a])
@@ -431,7 +627,7 @@ class SmartLearningModel(
         if (winner != 0) {
             val winnerLen = candLengths[winner]
             val marginEnough = scores[winner] >= scores[0] + TOP_OVERTAKE_MARGIN
-            if (winnerLen < topCodePoints || !marginEnough) {
+            if (winnerLen < requiredFullSpan || !marginEnough) {
                 val posOfZero = boxedOrder.indexOf(0)
                 for (k in posOfZero downTo 1) {
                     boxedOrder[k] = boxedOrder[k - 1]
@@ -576,6 +772,11 @@ object SmartLearningEngine {
     @Volatile
     private var pendingExplicitChoiceText: String? = null
 
+    @Volatile
+    private var pendingExplicitDisplayPosition: Int = 0
+
+    fun peekLivePreedit(): String = lastLivePreedit
+
     fun init(context: Context) {
         if (model != null) return
         // Always bind to credential-protected applicationContext.filesDir so app updates & reboots
@@ -639,6 +840,7 @@ object SmartLearningEngine {
         lastOnScreenCandidates = emptyList()
         pendingBypassedTopCandidate = null
         pendingExplicitChoiceText = null
+        pendingExplicitDisplayPosition = 0
         if (isCurrentSessionSensitive) {
             liveContextWindow = emptyList()
             return
@@ -663,16 +865,21 @@ object SmartLearningEngine {
         ) { word -> m?.isKnownDynamicWord(word) == true }
     }
 
-    fun onPreeditChanged(newPreedit: String) {
+    fun onPreeditChanged(newPreedit: String, fromClientPreedit: Boolean = false) {
         if (isCurrentSessionSensitive) return
         val cleaned = newPreedit.trim()
-        val prevAlpha = PhoneticTypoMatcher.analyzePreedit(lastLivePreedit).normalizedAlpha
         val curAlpha = PhoneticTypoMatcher.analyzePreedit(cleaned).normalizedAlpha
-        if (prevAlpha.length >= 2 && curAlpha.length < prevAlpha.length) {
+        // ClientPreeditEvent on Android is empty (PreeditMode::No) or CJK preview text (CommitPreview);
+        // ignore it when it carries no alphabetic pinyin so it never clobbers InputPanelEvent's pinyin
+        // or triggers false backspace-abort detections on normal forward keystrokes!
+        if (fromClientPreedit && curAlpha.isEmpty()) return
+
+        val prevAlpha = PhoneticTypoMatcher.analyzePreedit(lastLivePreedit).normalizedAlpha
+        if (prevAlpha.length >= 2 && curAlpha.isNotEmpty() && curAlpha.length < prevAlpha.length) {
             lastAbortedPreedit = lastLivePreedit
             lastAbortedAtMs = System.currentTimeMillis()
         }
-        if (cleaned.isNotEmpty()) {
+        if (curAlpha.isNotEmpty()) {
             lastLivePreedit = cleaned
         }
     }
@@ -683,13 +890,24 @@ object SmartLearningEngine {
         displayedTopText: String?
     ) {
         if (isCurrentSessionSensitive) return
-        if (displayPosition > 0 && !displayedTopText.isNullOrBlank() && chosenText != displayedTopText) {
-            pendingBypassedTopCandidate = displayedTopText
+        if (displayPosition > 0 && chosenText.isNotBlank()) {
+            pendingBypassedTopCandidate = displayedTopText?.takeIf { it.isNotBlank() && it != chosenText }
             pendingExplicitChoiceText = chosenText
+            pendingExplicitDisplayPosition = displayPosition
         } else {
             pendingBypassedTopCandidate = null
             pendingExplicitChoiceText = null
+            pendingExplicitDisplayPosition = 0
         }
+    }
+
+    fun hasUnseenLearnedCandidate(seenCandidates: Array<CandidateWord>): Boolean {
+        val m = model ?: return false
+        val aiPrefs = runCatching { AppPrefs.getInstance().ai }.getOrNull() ?: return false
+        if (!aiPrefs.aiEnabled.getValue() || isCurrentSessionSensitive) return false
+        val preedit = lastLivePreedit
+        if (preedit.isEmpty()) return false
+        return m.neuralNet.hasUnseenLearnedCandidateForPreedit(preedit, seenCandidates)
     }
 
     fun rerankCandidates(candidates: Array<CandidateWord>): RerankResult {
@@ -744,13 +962,18 @@ object SmartLearningEngine {
             ""
         }
         val onScreenSnap = lastOnScreenCandidates
-        val bypassedTop = if (pendingExplicitChoiceText == committed) pendingBypassedTopCandidate else null
+        val explicitChoice = pendingExplicitChoiceText
+        val explicitMatch = !explicitChoice.isNullOrEmpty() &&
+            (explicitChoice == committed || committed.endsWith(explicitChoice))
+        val bypassedTop = if (explicitMatch) pendingBypassedTopCandidate else null
+        val explicitDepth = if (explicitMatch) pendingExplicitDisplayPosition else 0
 
         lastLivePreedit = ""
         lastAbortedPreedit = ""
         lastOnScreenCandidates = emptyList()
         pendingBypassedTopCandidate = null
         pendingExplicitChoiceText = null
+        pendingExplicitDisplayPosition = 0
 
         if (SmartLearningModel.isLearnableWord(committed)) {
             val prevWindow = liveContextWindow
@@ -776,6 +999,8 @@ object SmartLearningEngine {
                         abortedTypoPreeditRaw = abortedPreedit,
                         onScreenCandidates = onScreenSnap,
                         bypassedTopWord = bypassedTop,
+                        explicitSelectionDepth = explicitDepth,
+                        preeditConsumedCompletely = preeditEmptyAfterCommit,
                         enableTypoAdaptive = typoAdaptive,
                         canLearn = true
                     )
@@ -836,6 +1061,7 @@ object SmartLearningEngine {
         lastLivePreedit = ""
         pendingBypassedTopCandidate = null
         pendingExplicitChoiceText = null
+        pendingExplicitDisplayPosition = 0
         model?.wipeAll(preserveCustomLlm = preserveCustomLlm)
         notifyStateChangedOnMain()
     }

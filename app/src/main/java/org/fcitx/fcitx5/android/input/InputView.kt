@@ -359,7 +359,7 @@ class InputView(
                 broadcaster.onCandidateUpdate(it.data)
             }
             is FcitxEvent.ClientPreeditEvent -> {
-                SmartLearningEngine.onPreeditChanged(it.data.toString())
+                SmartLearningEngine.onPreeditChanged(it.data.toString(), fromClientPreedit = true)
                 preeditEmptyState.updatePreeditEmptyState(clientPreedit = it.data)
                 broadcaster.onClientPreeditUpdate(it.data)
             }

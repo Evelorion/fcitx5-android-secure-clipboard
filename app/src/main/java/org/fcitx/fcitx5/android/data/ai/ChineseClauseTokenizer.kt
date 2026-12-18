@@ -340,11 +340,172 @@ object PhoneticTypoMatcher {
     data class PreeditAnalysis(
         val normalizedAlpha: String,
         val estimatedSyllables: Int,
-        val hasCommittedCjkPrefix: Boolean
+        val hasCommittedCjkPrefix: Boolean,
+        val committedCjkPrefix: String = "",
+        val syllables: List<String> = emptyList(),
+        val jianpinInitials: String = "",
+        val retroflexJianpinInitials: String = "",
+        val hasFullVowelSyllable: Boolean = false,
+        val minCompleteSyllables: Int = 0
     )
 
+    private val VALID_MANDARIN_SYLLABLES: Set<String> by lazy {
+        val set = HashSet<String>(512)
+        // Zero-initial syllables
+        val zeroInitials = arrayOf(
+            "a", "o", "e", "er", "ai", "ei", "ao", "ou", "an", "en", "ang", "eng",
+            "yi", "ya", "ye", "yao", "you", "yan", "yin", "yang", "ying", "yong",
+            "yu", "yue", "yuan", "yun", "yv", "yve", "yvan", "yvn", "yo",
+            "wu", "wa", "wo", "wai", "wei", "wan", "wen", "wang", "weng"
+        )
+        set.addAll(zeroInitials)
+
+        val generalFinals = arrayOf(
+            "a", "o", "e", "i", "u", "v",
+            "ai", "ei", "ao", "ou", "an", "en", "ang", "eng", "ong",
+            "ia", "ie", "iao", "iu", "iou", "ian", "in", "iang", "ing", "iong",
+            "ua", "uo", "uai", "ui", "uei", "uan", "un", "uen", "uang", "ueng",
+            "ue", "ve", "van", "vn"
+        )
+        val initials = arrayOf(
+            "b", "p", "m", "f",
+            "d", "t", "n", "l",
+            "g", "k", "h",
+            "j", "q", "x",
+            "zh", "ch", "sh", "r",
+            "z", "c", "s"
+        )
+        for (init in initials) {
+            for (fin in generalFinals) {
+                val valid = when (init) {
+                    "b", "p" -> fin in setOf(
+                        "a", "o", "i", "u", "ai", "ei", "ao", "an", "en", "ang", "eng",
+                        "ie", "iao", "ian", "in", "ing"
+                    )
+                    "m" -> fin in setOf(
+                        "a", "o", "e", "i", "u", "ai", "ei", "ao", "ou", "an", "en", "ang", "eng",
+                        "ie", "iao", "iu", "iou", "ian", "in", "ing"
+                    )
+                    "f" -> fin in setOf("a", "o", "u", "ei", "ou", "an", "en", "ang", "eng", "iao")
+                    "d", "t" -> fin in setOf(
+                        "a", "e", "i", "u", "ai", "ei", "ao", "ou", "an", "en", "ang", "eng", "ong",
+                        "ia", "ie", "iao", "iu", "iou", "ian", "ing", "uo", "ui", "uei", "uan", "un", "uen"
+                    )
+                    "n", "l" -> fin in setOf(
+                        "a", "o", "e", "i", "u", "v", "ai", "ei", "ao", "ou", "an", "en", "ang", "eng", "ong",
+                        "ia", "ie", "iao", "iu", "iou", "ian", "in", "iang", "ing",
+                        "uo", "uan", "un", "uen", "ue", "ve"
+                    )
+                    "g", "k", "h" -> fin in setOf(
+                        "a", "e", "u", "ai", "ei", "ao", "ou", "an", "en", "ang", "eng", "ong",
+                        "ua", "uo", "uai", "ui", "uei", "uan", "un", "uen", "uang"
+                    )
+                    "j", "q", "x" -> fin in setOf(
+                        "i", "u", "v", "ia", "ie", "iao", "iu", "iou", "ian", "in", "iang", "ing", "iong",
+                        "uan", "un", "uen", "ue", "ve", "van", "vn"
+                    )
+                    "zh", "ch", "sh" -> fin in setOf(
+                        "a", "e", "i", "u", "ai", "ei", "ao", "ou", "an", "en", "ang", "eng", "ong",
+                        "ua", "uo", "uai", "ui", "uei", "uan", "un", "uen", "uang"
+                    )
+                    "r" -> fin in setOf(
+                        "e", "i", "u", "ao", "ou", "an", "en", "ang", "eng", "ong",
+                        "ua", "uo", "ui", "uei", "uan", "un", "uen"
+                    )
+                    "z", "c", "s" -> fin in setOf(
+                        "a", "e", "i", "u", "ai", "ei", "ao", "ou", "an", "en", "ang", "eng", "ong",
+                        "uo", "ui", "uei", "uan", "un", "uen"
+                    )
+                    else -> false
+                }
+                if (valid) set.add(init + fin)
+            }
+        }
+        set.add("pou")
+        set.add("biang")
+        set.add("duang")
+        set
+    }
+
+    fun isValidMandarinSyllable(token: String): Boolean =
+        token.isNotEmpty() && token in VALID_MANDARIN_SYLLABLES
+
     /**
-     * Parses Rime's formatted preedit (e.g. "jie kou", "jin'tian", "测试 jie kou", "jt").
+     * Exact dynamic-programming Mandarin Pinyin & Jianpin syllable splitter (< 3 µs, zero regex).
+     * Handles full pinyin ("chongqingxiaomian" -> ["chong","qing","xiao","mian"]),
+     * pure Jianpin ("cqxm" -> ["c","q","x","m"], "chsh" -> ["ch","sh"]),
+     * mixed Half-Jianpin ("chongqxm" -> ["chong","q","x","m"]),
+     * and tricky boundaries ("jini" -> ["ji","ni"], "xian" -> ["xian"]).
+     */
+    fun splitUnsegmentedPinyinSyllables(alphaRaw: String): List<String> {
+        val alpha = alphaRaw.trim().lowercase()
+        if (alpha.isEmpty()) return emptyList()
+        if (alpha.length <= 6 && alpha in VALID_MANDARIN_SYLLABLES) return listOf(alpha)
+
+        val n = min(alpha.length, 40)
+        // Minimize total cost: valid vowel-bearing Mandarin syllable = 10,
+        // retroflex digraph initial ("zh","ch","sh") = 14, single consonant/fallback char = 15.
+        val bestCost = IntArray(n + 1) { Int.MAX_VALUE / 2 }
+        val nextEnd = IntArray(n + 1) { it + 1 }
+        bestCost[n] = 0
+
+        for (i in n - 1 downTo 0) {
+            val maxLen = min(6, n - i)
+            for (len in maxLen downTo 2) {
+                val sub = alpha.substring(i, i + len)
+                if (sub in VALID_MANDARIN_SYLLABLES) {
+                    // Slight preference for longer syllables when syllable count ties (cost 10)
+                    val candCost = 10 + bestCost[i + len]
+                    if (candCost < bestCost[i]) {
+                        bestCost[i] = candCost
+                        nextEnd[i] = i + len
+                    }
+                }
+            }
+            val c = alpha[i]
+            if (c in "aeiouüv" && c.toString() in VALID_MANDARIN_SYLLABLES) {
+                val candCost = 10 + bestCost[i + 1]
+                if (candCost < bestCost[i]) {
+                    bestCost[i] = candCost
+                    nextEnd[i] = i + 1
+                }
+            }
+            if (i + 2 <= n && c in "zcs" && alpha[i + 1] == 'h') {
+                val candCost = 14 + bestCost[i + 2]
+                if (candCost < bestCost[i]) {
+                    bestCost[i] = candCost
+                    nextEnd[i] = i + 2
+                }
+            }
+            val singleCost = 15 + bestCost[i + 1]
+            if (singleCost < bestCost[i]) {
+                bestCost[i] = singleCost
+                nextEnd[i] = i + 1
+            }
+        }
+
+        val out = ArrayList<String>(8)
+        var pos = 0
+        while (pos < n) {
+            val end = nextEnd[pos].coerceIn(pos + 1, n)
+            out.add(alpha.substring(pos, end))
+            pos = end
+        }
+        return out
+    }
+
+    /**
+     * Derives the canonical 1-letter Jianpin skeleton (e.g. "chongqingxiaomian" -> "cqxm",
+     * "chqxm" -> "cqxm", "cqxm" -> "cqxm", "yi" -> "") when 2+ syllables exist.
+     */
+    fun extractCanonicalInitialSkeleton(alphaOrPreedit: String): String {
+        if (alphaOrPreedit.length < 2) return ""
+        val analysis = analyzePreedit(alphaOrPreedit)
+        return analysis.jianpinInitials
+    }
+
+    /**
+     * Parses Rime's formatted preedit (e.g. "jie kou", "jin'tian", "测试 jie kou", "jt", "chong qing xiao mian").
      */
     fun analyzePreedit(rawPreedit: String): PreeditAnalysis {
         val trimmed = rawPreedit.trim()
@@ -352,36 +513,94 @@ object PhoneticTypoMatcher {
 
         var hasCjk = false
         var cjkCount = 0
+        val cjkPrefixBuilder = StringBuilder()
         val alphaBuilder = StringBuilder(trimmed.length)
-        var explicitSegments = 0
-        var inAlphaSegment = false
+        val rawSegments = ArrayList<String>(6)
+        val segBuilder = StringBuilder(8)
+        var seenAlpha = false
 
         for (ch in trimmed) {
             when {
                 ch.code in 0x4E00..0x9FFF -> {
                     hasCjk = true
                     cjkCount++
-                    if (inAlphaSegment) inAlphaSegment = false
-                }
-                ch in 'a'..'z' || ch in 'A'..'Z' -> {
-                    alphaBuilder.append(ch.lowercaseChar())
-                    if (!inAlphaSegment) {
-                        explicitSegments++
-                        inAlphaSegment = true
+                    if (!seenAlpha) {
+                        cjkPrefixBuilder.append(ch)
+                    }
+                    if (segBuilder.isNotEmpty()) {
+                        rawSegments.add(segBuilder.toString())
+                        segBuilder.clear()
                     }
                 }
+                ch in 'a'..'z' || ch in 'A'..'Z' -> {
+                    seenAlpha = true
+                    val lc = ch.lowercaseChar()
+                    alphaBuilder.append(lc)
+                    segBuilder.append(lc)
+                }
                 ch == ' ' || ch == '\'' || ch == '‸' -> {
-                    inAlphaSegment = false
+                    if (segBuilder.isNotEmpty()) {
+                        rawSegments.add(segBuilder.toString())
+                        segBuilder.clear()
+                    }
                 }
             }
         }
-        val alpha = alphaBuilder.toString()
-        val syllables = when {
-            alpha.isEmpty() -> cjkCount
-            explicitSegments >= 2 -> cjkCount + explicitSegments
-            else -> cjkCount + estimateUnsegmentedPinyinSyllables(alpha)
+        if (segBuilder.isNotEmpty()) {
+            rawSegments.add(segBuilder.toString())
         }
-        return PreeditAnalysis(alpha, syllables, hasCjk)
+
+        val alpha = alphaBuilder.toString()
+        val parsedSyllables = ArrayList<String>(rawSegments.size + 2)
+        for (seg in rawSegments) {
+            if (seg in VALID_MANDARIN_SYLLABLES ||
+                seg.length == 1 ||
+                (seg.length == 2 && seg[0] in "zcs" && seg[1] == 'h')
+            ) {
+                parsedSyllables.add(seg)
+            } else {
+                parsedSyllables.addAll(splitUnsegmentedPinyinSyllables(seg))
+            }
+        }
+
+        var hasFullVowel = false
+        var hasRetroflex = false
+        val init1 = StringBuilder(parsedSyllables.size)
+        val initRetro = StringBuilder(parsedSyllables.size * 2)
+        for (syl in parsedSyllables) {
+            if (syl.isEmpty()) continue
+            if (!hasFullVowel && syl.any { it in "aeiouüv" }) {
+                hasFullVowel = true
+            }
+            init1.append(syl[0])
+            if (syl.length >= 2 && syl[0] in "zcs" && syl[1] == 'h') {
+                hasRetroflex = true
+                initRetro.append(syl[0]).append('h')
+            } else {
+                initRetro.append(syl[0])
+            }
+        }
+
+        val jianpin1 = if (parsedSyllables.size >= 2) init1.toString() else ""
+        val jianpinRetro = if (parsedSyllables.size >= 2 && hasRetroflex) initRetro.toString() else ""
+        val estSyllables = cjkCount + parsedSyllables.size
+        val minComplete = if (alpha.isEmpty()) {
+            cjkCount
+        } else {
+            cjkCount + splitUnsegmentedPinyinSyllables(alpha).size
+        }
+
+        return PreeditAnalysis(
+            normalizedAlpha = alpha,
+            estimatedSyllables = estSyllables,
+            hasCommittedCjkPrefix = hasCjk,
+            committedCjkPrefix = cjkPrefixBuilder.toString(),
+            syllables = parsedSyllables,
+            jianpinInitials = jianpin1,
+            retroflexJianpinInitials = jianpinRetro,
+            hasFullVowelSyllable = hasFullVowel,
+            minCompleteSyllables = minComplete
+        )
     }
 
     /**

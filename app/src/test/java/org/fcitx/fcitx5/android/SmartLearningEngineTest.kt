@@ -598,4 +598,222 @@ class SmartLearningEngineTest {
         assertTrue(newPhoneModel.isKnownDynamicWord("潮汕牛肉锅"))
         assertTrue(newPhoneModel.isKnownDynamicWord("量子算子"))
     }
+
+    @Test
+    fun fullPinyinCommitsAutomaticallyTransferToJianpinEvenForDeepBottomCandidates() {
+        val dir = tempFolder.newFolder("full_pinyin_to_jianpin")
+        val vaultFile = File(dir, EncryptedAiMemoryVault.VAULT_FILE_NAME)
+        val keyProvider = InMemoryAiKeyProvider()
+        val model = SmartLearningModel(EncryptedAiMemoryVault(vaultFile, keyProvider))
+
+        // 1. User types Full Pinyin several times (normal Spacebar/#0 commits, zero Jianpin typed yet!):
+        //    - Space-delimited Rime preedit: "chong qing xiao mian" -> "重庆小面" (4x)
+        //    - Unsegmented Full Pinyin: "luosifen" -> "螺蛳粉" (3x)
+        //    - Compound multi-lexicon phrase: "chong qing huo guo" -> "重庆火锅" (3x)
+        //    - Inside a full 8-char sentence: "今天去吃潮汕牛肉" ("jin tian qu chi chao shan niu rou") (3x)
+        repeat(4) {
+            model.trainOnCommittedClause(
+                committedRaw = "重庆小面",
+                contextWindow = emptyList(),
+                packageName = "com.tencent.mm",
+                committedPreeditRaw = "chong qing xiao mian"
+            )
+        }
+        repeat(3) {
+            model.trainOnCommittedClause(
+                committedRaw = "螺蛳粉",
+                contextWindow = emptyList(),
+                packageName = "com.tencent.mm",
+                committedPreeditRaw = "luosifen"
+            )
+        }
+        repeat(3) {
+            model.trainOnCommittedClause(
+                committedRaw = "重庆火锅",
+                contextWindow = emptyList(),
+                packageName = "com.tencent.mm",
+                committedPreeditRaw = "chong qing huo guo"
+            )
+        }
+        repeat(3) {
+            model.trainOnCommittedClause(
+                committedRaw = "今天去吃潮汕牛肉",
+                contextWindow = emptyList(),
+                packageName = "com.tencent.mm",
+                committedPreeditRaw = "jin tian qu chi chao shan niu rou"
+            )
+        }
+
+        // 2. Now user types ONLY Jianpin "cqxm" where Rime places 2-char partial "重庆" at #0,
+        //    other 4-char phrases in #1..#37, and "重庆小面" buried at the bottom (#38 out of 45)!
+        val cqxmList = Array(45) { idx ->
+            when (idx) {
+                0 -> cand("重庆")
+                1 -> cand("长期项目")
+                2 -> cand("产权项目")
+                38 -> cand("重庆小面")
+                else -> cand("候选词${(0x4E00 + idx).toChar()}")
+            }
+        }
+        val rerankedCqxm = model.rerankCandidates(cqxmList, emptyList(), "com.tencent.mm", "c q x m")
+        assertEquals("Full-Pinyin learned '重庆小面' must vault to #0 on Jianpin 'cqxm'", "重庆小面", rerankedCqxm.words[0].text)
+        assertEquals(38, rerankedCqxm.topNativeIndex)
+        // Verify bijection: zero duplicate or missing candidates across all 45 slots
+        assertEquals(45, rerankedCqxm.nativeIndices.toSet().size)
+
+        // Retroflex-digraph Jianpin ("chqxm") must ALSO promote "重庆小面" to #0!
+        val rerankedChqxm = model.rerankCandidates(cqxmList, emptyList(), "com.tencent.mm", "ch'q'x'm")
+        assertEquals("重庆小面", rerankedChqxm.words[0].text)
+        assertEquals(38, rerankedChqxm.topNativeIndex)
+
+        // 3. Unsegmented Full-Pinyin "luosifen" -> Jianpin "lsf" (buried at #42 out of 48)
+        val lsfList = Array(48) { idx ->
+            when (idx) {
+                0 -> cand("老师傅")
+                1 -> cand("老地方")
+                42 -> cand("螺蛳粉")
+                else -> cand("粉词${(0x4E50 + idx).toChar()}")
+            }
+        }
+        val rerankedLsf = model.rerankCandidates(lsfList, emptyList(), "com.tencent.mm", "lsf")
+        assertEquals("螺蛳粉", rerankedLsf.words[0].text)
+        assertEquals(42, rerankedLsf.topNativeIndex)
+
+        // 4. Compound phrase "重庆火锅" (previously split into ["重庆","火锅"]) -> Jianpin "cqhg" (at #33)
+        val cqhgList = Array(40) { idx ->
+            when (idx) {
+                0 -> cand("重庆")
+                1 -> cand("长期合规")
+                33 -> cand("重庆火锅")
+                else -> cand("锅词${(0x4EA0 + idx).toChar()}")
+            }
+        }
+        val rerankedCqhg = model.rerankCandidates(cqhgList, emptyList(), "com.tencent.mm", "cqhg")
+        assertEquals("重庆火锅", rerankedCqhg.words[0].text)
+        assertEquals(33, rerankedCqhg.topNativeIndex)
+
+        // 5. Token learned inside a full 8-char sentence ("今天去吃潮汕牛肉") -> Jianpin "csnr" (at #30)
+        val csnrList = Array(36) { idx ->
+            when (idx) {
+                0 -> cand("测试内容")
+                1 -> cand("参数内容")
+                30 -> cand("潮汕牛肉")
+                else -> cand("肉词${(0x4F00 + idx).toChar()}")
+            }
+        }
+        val rerankedCsnr = model.rerankCandidates(csnrList, emptyList(), "com.tencent.mm", "csnr")
+        assertEquals("潮汕牛肉", rerankedCsnr.words[0].text)
+        assertEquals(30, rerankedCsnr.topNativeIndex)
+
+        // 6. Save & reload encrypted NNV2 vault -> Full-Pinyin -> Jianpin memory survives app restarts!
+        assertTrue(model.saveToVaultIfDirty(force = true))
+        val reloaded = SmartLearningModel(EncryptedAiMemoryVault(vaultFile, keyProvider))
+        assertTrue(reloaded.loadFromVault())
+        val afterReload = reloaded.rerankCandidates(cqxmList, emptyList(), "com.tencent.mm", "cqxm")
+        assertEquals("重庆小面", afterReload.words[0].text)
+        assertEquals(38, afterReload.topNativeIndex)
+    }
+
+    @Test
+    fun deepBottomCandidateExplicitSelectionPromotesInTwoTapsAndTriggersDeepRecall() {
+        val model = newModel("deep_bottom_selection")
+
+        // 1. 140 single-character homophones for "yi", with user's character "熠" buried at index #115!
+        val yiCandidates140 = Array(140) { idx ->
+            when (idx) {
+                0 -> cand("一")
+                1 -> cand("以")
+                2 -> cand("已")
+                115 -> cand("熠")
+                else -> cand("${(0x5100 + idx).toChar()}")
+            }
+        }
+        val firstBatch64 = yiCandidates140.copyOfRange(0, 64)
+        assertFalse(model.neuralNet.hasUnseenLearnedCandidateForPreedit("yi", firstBatch64))
+
+        // Tap #1 from deep expanded grid (rank #115, bypassing #0 "一"):
+        model.trainOnCommittedClause(
+            committedRaw = "熠",
+            contextWindow = emptyList(),
+            packageName = "com.tencent.mm",
+            committedPreeditRaw = "yi",
+            onScreenCandidates = listOf("一", "以", "已"),
+            bypassedTopWord = "一",
+            explicitSelectionDepth = 115
+        )
+        // Targeted Deep Recall MUST detect that "熠" is missing from Rime's initial 64-candidate batch!
+        assertTrue(
+            "Deep recall must trigger when learned '熠' is buried beyond initial 64 batch",
+            model.neuralNet.hasUnseenLearnedCandidateForPreedit("yi", firstBatch64)
+        )
+        val afterOneTap = model.rerankCandidates(yiCandidates140, emptyList(), "com.tencent.mm", "yi")
+        val posAfterOneTap = afterOneTap.words.indexOfFirst { it.text == "熠" }
+        assertTrue(
+            "1 deep tap at #115 should immediately lift '熠' onto top horizontal bar (<= 2), got $posAfterOneTap",
+            posAfterOneTap in 0..2
+        )
+
+        // Tap #2: "熠" MUST lock cleanly into #0!
+        model.trainOnCommittedClause(
+            committedRaw = "熠",
+            contextWindow = emptyList(),
+            packageName = "com.tencent.mm",
+            committedPreeditRaw = "yi",
+            onScreenCandidates = listOf("一", "以", "已"),
+            bypassedTopWord = "一",
+            explicitSelectionDepth = maxOf(1, posAfterOneTap)
+        )
+        val afterTwoTaps = model.rerankCandidates(yiCandidates140, emptyList(), "com.tencent.mm", "yi")
+        assertEquals("2 explicit taps must promote #115 candidate straight to #0", "熠", afterTwoTaps.words[0].text)
+        assertEquals(115, afterTwoTaps.topNativeIndex)
+        assertEquals(140, afterTwoTaps.nativeIndices.toSet().size)
+
+        // 2. Ambiguous single-syllable "xian" where Rime's #0 is 2-char "西安", and user explicitly taps
+        //    1-char "显" at #28 twice -> must overtake 2-char "西安" without polluting 2-letter Jianpin "xa"!
+        val xianCandidates = Array(35) { idx ->
+            when (idx) {
+                0 -> cand("西安")
+                1 -> cand("先")
+                2 -> cand("现")
+                28 -> cand("显")
+                else -> cand("${(0x5200 + idx).toChar()}")
+            }
+        }
+        repeat(2) {
+            model.trainOnCommittedClause(
+                committedRaw = "显",
+                contextWindow = emptyList(),
+                packageName = "com.tencent.mm",
+                committedPreeditRaw = "xi an",
+                onScreenCandidates = listOf("西安", "先", "现"),
+                bypassedTopWord = "西安",
+                explicitSelectionDepth = 28
+            )
+        }
+        val rerankedXian = model.rerankCandidates(xianCandidates, emptyList(), "com.tencent.mm", "xi an")
+        assertEquals("Explicitly tapped 1-char '显' must overtake 2-char '西安' on 'xian'", "显", rerankedXian.words[0].text)
+        assertEquals(28, rerankedXian.topNativeIndex)
+
+        // 3. Multi-segment Rime preedit with leading converted CJK prefix ("去吃chong qing xiao mian" -> "去吃重庆小面"):
+        repeat(2) {
+            model.trainOnCommittedClause(
+                committedRaw = "去吃重庆小面",
+                contextWindow = emptyList(),
+                packageName = "com.tencent.mm",
+                committedPreeditRaw = "去吃chong qing xiao mian",
+                bypassedTopWord = "长期项目",
+                explicitSelectionDepth = 35
+            )
+        }
+        val segmentedCommitJianpin = Array(40) { idx ->
+            when (idx) {
+                0 -> cand("长期项目")
+                35 -> cand("重庆小面")
+                else -> cand("面词${(0x5300 + idx).toChar()}")
+            }
+        }
+        val rescuedFromMultiSeg = model.rerankCandidates(segmentedCommitJianpin, emptyList(), "com.tencent.mm", "cqxm")
+        assertEquals("重庆小面", rescuedFromMultiSeg.words[0].text)
+        assertEquals(35, rescuedFromMultiSeg.topNativeIndex)
+    }
 }
